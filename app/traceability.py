@@ -3,6 +3,7 @@ import hashlib
 import re
 from datetime import datetime, timezone
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.llm.providers import validate_url
 from app.storage.db import create_database
 from app.storage.inbox import enqueue
-from app.storage.models import TraceBuild, TraceFix, TraceMergeRequest, TraceMrTicket
+from app.storage.models import TraceBuild, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket
 from app.tools.gitlab_client import GitLabClient
 from app.tools.harbor_client import HarborClient
 from config.settings import Settings, get_settings
@@ -21,6 +22,8 @@ SHA = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 CHART_VERSION = re.compile(r"\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+REGISTRY_PATH = re.compile(r"[a-z0-9][a-z0-9.-]*(/[a-z0-9][a-z0-9._-]*)+")
+GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 class ChartProvenance(BaseModel):
@@ -70,12 +73,39 @@ class BuildProvenance(BaseModel):
         return self
 
 
+class GitHubRunProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    repository: str = Field(min_length=3, max_length=300)
+    run_id: int = Field(gt=0)
+    run_attempt: int = Field(gt=0)
+
+
+class PublishedImageProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source: str = Field(min_length=3, max_length=512)
+    destination: str = Field(min_length=3, max_length=512)
+    tag: str = Field(min_length=1, max_length=256)
+    digest: str = Field(min_length=71, max_length=71)
+
+
+class ImageProvenance(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    schema_version: Literal[1]
+    commit_sha: str
+    github: GitHubRunProvenance
+    image: PublishedImageProvenance
+
+
 def build_job_names(settings: Settings) -> set[str]:
     return {name.strip() for name in settings.traceability_build_jobs.split(",") if name.strip()}
 
 
 def deploy_job_names(settings: Settings) -> set[str]:
     return {name.strip() for name in settings.traceability_deploy_jobs.split(",") if name.strip()}
+
+
+def image_job_names(settings: Settings) -> set[str]:
+    return {name.strip() for name in settings.traceability_image_jobs.split(",") if name.strip()}
 
 
 def validate_traceability_settings(settings: Settings) -> tuple[set[str], tuple[str, ...]]:
@@ -226,6 +256,113 @@ def index_merge_request(
     return record, "indexed"
 
 
+def validate_image_traceability_settings(settings: Settings) -> set[str]:
+    jobs = image_job_names(settings)
+    if (
+        not settings.traceability_enabled or not settings.gitlab_poll_project or not jobs
+        or jobs & (build_job_names(settings) | deploy_job_names(settings))
+        or not REGISTRY_PATH.fullmatch(settings.traceability_image_repository or "")
+        or not GITHUB_REPOSITORY.fullmatch(settings.traceability_github_repository or "")
+    ):
+        raise ValueError("Traceability is disabled or its image publication settings are incomplete")
+    path = settings.traceability_image_provenance_path
+    if not path or path.startswith("/") or any(part in ("", ".", "..") for part in path.split("/")):
+        raise ValueError("Invalid image provenance artifact path")
+    validate_url(settings.gitlab_url, azure=False)
+    validate_url(settings.harbor_url, azure=False)
+    return jobs
+
+
+def _linked_merge_request(session: Session, source: str, project_id: int, commit_sha: str) -> int | None:
+    """Resolve the one merged MR whose resulting commit is this build commit, if unambiguous."""
+    rows = session.scalars(select(TraceMergeRequest).where(
+        TraceMergeRequest.source == source, TraceMergeRequest.project_id == project_id,
+        (TraceMergeRequest.squash_commit_sha == commit_sha)
+        | (TraceMergeRequest.merge_commit_sha == commit_sha)
+        | (TraceMergeRequest.source_commit_sha == commit_sha),
+    ).limit(2)).all()
+    return rows[0].id if len(rows) == 1 else None
+
+
+def index_image_publication(session: Session, settings: Settings, project_id: int, job_id: int) -> TraceImage:
+    """Index a verified image publication from the publish job's provenance artifact.
+
+    GitHub run metadata is validated for authorization and consistency with the
+    GitLab-observed commit; the cryptographic artifact validation happened in the
+    publish job. Harbor must resolve the published tag to the claimed digest.
+    """
+    jobs = validate_image_traceability_settings(settings)
+    if project_id <= 0 or job_id <= 0:
+        raise ValueError("Invalid image publication project or job ID")
+    gitlab = GitLabClient(settings.gitlab_url, settings.gitlab_token)
+    try:
+        if gitlab.project_id(settings.gitlab_poll_project) != project_id:
+            raise ValueError("Image publication project does not match configured project")
+        job = gitlab.job(project_id, job_id)
+        commit = job.get("commit")
+        pipeline = job.get("pipeline")
+        ref = job.get("ref")
+        if (
+            job.get("id") != job_id or job.get("status") != "success" or job.get("name") not in jobs
+            or not isinstance(commit, dict) or not isinstance(commit.get("id"), str)
+            or not SHA.fullmatch(commit["id"]) or not isinstance(pipeline, dict)
+            or type(pipeline.get("id")) is not int or pipeline["id"] <= 0
+            or pipeline.get("sha", commit["id"]) != commit["id"]
+            or not isinstance(ref, str) or not ref or len(ref) > 256
+        ):
+            raise ValueError("Image publication job has invalid or unauthorized provenance")
+        raw = gitlab.artifact_file(project_id, job_id, settings.traceability_image_provenance_path, max_bytes=65536)
+    finally:
+        gitlab.close()
+    manifest = ImageProvenance.model_validate_json(raw)
+    harbor_host = urlsplit(settings.harbor_url).hostname or ""
+    image = manifest.image
+    if (
+        manifest.commit_sha != commit["id"] or not SHA.fullmatch(manifest.commit_sha)
+        or manifest.github.repository != settings.traceability_github_repository
+        or not REGISTRY_PATH.fullmatch(image.source)
+        or image.destination != f"{harbor_host}/{settings.traceability_image_repository}"
+        or image.tag != f"git-{manifest.commit_sha[:12]}" or not TAG.fullmatch(image.tag)
+        or not DIGEST.fullmatch(image.digest)
+    ):
+        raise ValueError("Image provenance conflicts with the job or authorized publication target")
+
+    harbor = HarborClient(settings.harbor_url, settings.harbor_username, settings.harbor_password)
+    try:
+        harbor_project, _, harbor_repository = settings.traceability_image_repository.partition("/")
+        artifact = harbor.artifact(harbor_project, harbor_repository, image.tag)
+    finally:
+        harbor.close()
+    if not isinstance(artifact, dict) or artifact.get("digest") != image.digest:
+        raise ValueError("Harbor tag does not resolve to the image provenance digest")
+
+    source = settings.gitlab_url.rstrip("/")
+    values = {
+        "project_path": settings.gitlab_poll_project, "pipeline_id": pipeline["id"],
+        "job_name": job["name"], "commit_sha": manifest.commit_sha, "ref": ref,
+        "github_repository": manifest.github.repository, "github_run_id": manifest.github.run_id,
+        "github_run_attempt": manifest.github.run_attempt, "image_source": image.source,
+        "image_destination": image.destination, "image_tag": image.tag, "digest": image.digest,
+        "provenance_path": settings.traceability_image_provenance_path,
+        "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    merge_request_id = _linked_merge_request(session, source, project_id, manifest.commit_sha)
+    record = session.scalar(select(TraceImage).where(
+        TraceImage.source == source, TraceImage.project_id == project_id, TraceImage.job_id == job_id,
+    ))
+    if record:
+        if any(getattr(record, key) != value for key, value in values.items()):
+            raise ValueError("Existing image provenance conflicts with the current observation")
+        if record.merge_request_id is None and merge_request_id is not None:
+            record.merge_request_id = merge_request_id
+    else:
+        record = TraceImage(source=source, project_id=project_id, job_id=job_id,
+                            merge_request_id=merge_request_id, **values)
+        session.add(record)
+    session.flush()
+    return record
+
+
 def index_build(session: Session, settings: Settings, project_id: int, job_id: int) -> TraceBuild:
     jobs, prefixes = validate_traceability_settings(settings)
     if project_id <= 0 or job_id <= 0:
@@ -327,22 +464,26 @@ def index_build(session: Session, settings: Settings, project_id: int, job_id: i
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Enqueue explicit GitLab build jobs or merged merge requests for traceability backfill"
+        description="Enqueue explicit GitLab build jobs, image publications or merged merge requests for traceability backfill"
     )
     parser.add_argument("--job-id", action="append", type=int, default=[])
     parser.add_argument("--mr-iid", action="append", type=int, default=[])
+    parser.add_argument("--image-job-id", action="append", type=int, default=[])
     args = parser.parse_args()
     settings = get_settings()
-    if not args.job_id and not args.mr_iid:
-        parser.error("Provide at least one --job-id or --mr-iid")
+    if not args.job_id and not args.mr_iid and not args.image_job_id:
+        parser.error("Provide at least one --job-id, --mr-iid or --image-job-id")
     if len(args.job_id) > 100 or any(job <= 0 for job in args.job_id):
         parser.error("Provide at most 100 positive job IDs")
     if len(args.mr_iid) > 100 or any(iid <= 0 for iid in args.mr_iid):
         parser.error("Provide at most 100 positive merge request IIDs")
+    if len(args.image_job_id) > 100 or any(job <= 0 for job in args.image_job_id):
+        parser.error("Provide at most 100 positive image job IDs")
     if args.job_id:
         validate_traceability_settings(settings)
     if args.mr_iid:
         validate_mr_traceability_settings(settings)
+    image_jobs = validate_image_traceability_settings(settings) if args.image_job_id else set()
     client = GitLabClient(settings.gitlab_url, settings.gitlab_token)
     try:
         project_id = client.project_id(settings.gitlab_poll_project)
@@ -353,6 +494,12 @@ def main() -> None:
             if mr.get("iid") != iid or not isinstance(target, str) or not target or len(target) > 256:
                 raise ValueError("GitLab returned an invalid merge request for backfill")
             targets[iid] = target
+        image_names: dict[int, str] = {}
+        for job_id in sorted(set(args.image_job_id)):
+            job = client.job(project_id, job_id)
+            if job.get("id") != job_id or job.get("status") != "success" or job.get("name") not in image_jobs:
+                raise ValueError("Image backfill requires a successful, configured image publication job")
+            image_names[job_id] = job["name"]
     finally:
         client.close()
     engine, factory = create_database(settings.database_url)
@@ -372,6 +519,14 @@ def main() -> None:
                             "object_attributes": {"iid": iid, "target_branch": target}},
             })
             print(f"mr={iid} event={item.id} duplicate={duplicate} status={item.status}")
+        for job_id, name in image_names.items():
+            identity = hashlib.sha256(f"{source}\n{project_id}\nimage\n{job_id}".encode()).hexdigest()
+            item, duplicate = enqueue(factory, "trace_backfill", identity, {
+                "kind": "job",
+                "payload": {"project_id": project_id, "build_id": job_id,
+                            "build_name": name, "build_status": "success"},
+            })
+            print(f"image-job={job_id} event={item.id} duplicate={duplicate} status={item.status}")
     finally:
         engine.dispose()
 

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import TypedDict
 
 from app.llm.providers import create_provider, validate_url
-from app.storage.models import TraceBuild, TraceDeployment, TraceFix, TraceMergeRequest, TraceMrTicket
+from app.storage.models import TraceBuild, TraceDeployment, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket
 from app.tools.argocd_client import ArgoCDClient
 from app.tools.gitlab_client import GitLabClient
 from app.traceability import jira_references, validate_traceability_settings
@@ -83,6 +83,17 @@ class JiraEvidence(TypedDict):
     patch_path: str | None
 
 
+class PublishedImageEvidence(TypedDict):
+    job_id: int
+    commit_sha: str
+    image_destination: str
+    image_tag: str
+    digest: str
+    github_repository: str
+    github_run_id: int
+    github_run_attempt: int
+
+
 class MergeRequestEvidence(TypedDict):
     mr_iid: int
     source_commit: str
@@ -93,6 +104,7 @@ class MergeRequestEvidence(TypedDict):
     approval_status: str
     approvers: list[str] | None
     ticket_locations: list[str]
+    published_images: list[PublishedImageEvidence]
 
 
 class JiraResult(TypedDict):
@@ -493,6 +505,15 @@ def _jira_query(settings: Settings, request: QueryRequest, projects: set[str], f
             ).all())
             for record in merge_requests[:20]
         }
+        mr_images = {
+            record.id: list(session.scalars(
+                select(TraceImage).where(
+                    TraceImage.source == settings.gitlab_url.rstrip("/"),
+                    TraceImage.project_id == project_id, TraceImage.merge_request_id == record.id,
+                ).order_by(TraceImage.job_id).limit(10)
+            ).all())
+            for record in merge_requests[:20]
+        }
     evidence: set[str] = set()
     candidates: list[JiraEvidence] = []
     root = f"{settings.gitlab_url.rstrip('/')}/{quote(project, safe='/')}"
@@ -505,6 +526,19 @@ def _jira_query(settings: Settings, request: QueryRequest, projects: set[str], f
             evidence.add(f"{root}/-/blob/{build.commit_sha}/{quote(fix.evidence_path, safe='/')}")
     mr_evidence: list[MergeRequestEvidence] = []
     for record in merge_requests[:20]:
+        images: list[PublishedImageEvidence] = []
+        for image in mr_images[record.id]:
+            images.append({
+                "job_id": image.job_id, "commit_sha": image.commit_sha,
+                "image_destination": image.image_destination, "image_tag": image.image_tag,
+                "digest": image.digest, "github_repository": image.github_repository,
+                "github_run_id": image.github_run_id, "github_run_attempt": image.github_run_attempt,
+            })
+            evidence.add(_build_link(settings, project, image.job_id))
+            evidence.add(
+                f"https://github.com/{quote(image.github_repository, safe='/')}"
+                f"/actions/runs/{image.github_run_id}/attempts/{image.github_run_attempt}"
+            )
         mr_evidence.append({
             "mr_iid": record.mr_iid, "source_commit": record.source_commit_sha,
             "merge_commit": record.merge_commit_sha, "squash_commit": record.squash_commit_sha,
@@ -513,6 +547,7 @@ def _jira_query(settings: Settings, request: QueryRequest, projects: set[str], f
             ),
             "merged_at": record.merged_at, "approval_status": record.approval_status,
             "approvers": record.approvers, "ticket_locations": mr_locations[record.id],
+            "published_images": images,
         })
         evidence.add(f"{root}/-/merge_requests/{record.mr_iid}")
     return QueryResponse(
@@ -525,6 +560,7 @@ def _jira_query(settings: Settings, request: QueryRequest, projects: set[str], f
             "Only explicitly listed fix commits and configured Jira prefixes are indexed; missing results do not prove absence.",
             "Harbor tag-to-digest verification reflects the index observation time; tags may move later.",
             "Merge request ticket references are text matches and approval evidence may be unknown; verifying the ticket itself requires a Jira integration.",
+            "Published images are linked through the merge request's resulting commit at indexing time; the digest is the image identity, and image tags are commit-derived, not release versions.",
         ],
     )
 

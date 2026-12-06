@@ -20,7 +20,7 @@ from app.supervisor.graph import build_graph
 from app.supervisor.guardrails import PolicyViolation, require_approver
 from app.tools.argocd_client import ArgoCDClient
 from app.tools.gitlab_client import GitLabClient
-from app.traceability import SHA, build_job_names, index_build, index_merge_request
+from app.traceability import SHA, build_job_names, image_job_names, index_build, index_image_publication, index_merge_request
 from config.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -94,6 +94,11 @@ def handle_event(session: Session, item: InboxEvent, settings: Settings) -> dict
             build = index_build(session, settings, int(payload["project_id"]), int(payload["build_id"]))
             reference = f"{build.project_id}:{build.job_id}"
             result = {"status": "build_indexed", "chart_version": build.chart_version, "digest": build.digest}
+        elif settings.traceability_enabled and name in image_job_names(settings) and payload.get("build_status") == "success":
+            image = index_image_publication(session, settings, int(payload["project_id"]), int(payload["build_id"]))
+            reference = f"{image.project_id}:{image.job_id}"
+            result = {"status": "image_indexed", "image_tag": image.image_tag, "digest": image.digest,
+                      "commit_sha": image.commit_sha, "merge_request_id": image.merge_request_id}
         elif name.startswith("deploy_release_") and payload.get("build_status") == "success":
             project_id, job_id = int(payload["project_id"]), int(payload["build_id"])
             reference = f"{project_id}:{job_id}"

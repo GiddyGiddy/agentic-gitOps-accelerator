@@ -14,11 +14,13 @@ from app.main import app, settings as api_settings
 from app.storage.db import create_database
 from app.storage.inbox import enqueue
 from app.storage.migrate import migrate
-from app.storage.models import InboxEvent, TraceBuild, TraceDeployment, TraceFix, TraceMergeRequest, TraceMrTicket, TraceTag
+from app.storage.models import (
+    InboxEvent, TraceBuild, TraceDeployment, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket, TraceTag,
+)
 from app.supervisor.graph import build_graph
 from app.tools.gitlab_client import GitLabClient
 from app.tools.harbor_client import HarborClient
-from app.traceability import index_build, index_merge_request
+from app.traceability import index_build, index_image_publication, index_merge_request
 from app.worker import process_one
 from config.settings import Settings, get_settings
 
@@ -28,6 +30,7 @@ FIX_SHA = "b" * 40
 DIGEST = "sha256:" + "c" * 64
 MR_HEAD_SHA = "e" * 40
 SQUASH_SHA = "f" * 40
+IMAGE_DIGEST = "sha256:" + "d" * 64
 
 
 def test_harbor_password_file_takes_precedence_and_rejects_invalid_values(tmp_path, monkeypatch):
@@ -69,6 +72,8 @@ def settings():
         traceability_enabled=True, traceability_build_jobs="publish_chart",
         traceability_deploy_jobs="deploy_release_emea", traceability_jira_prefixes="GVH",
         traceability_harbor_project="charts", traceability_harbor_repository="repo/chart",
+        traceability_image_jobs="publish_image", traceability_image_repository="charts/agentic-gitops-staging",
+        traceability_github_repository="GiddyGiddy/agentic-gitOps-accelerator",
         query_enabled=True, query_secret="query-only", query_applications="viseca-prod",
         query_projects="team/chart", argocd_url="https://argo.example", argocd_token="argo-token",
     )
@@ -96,6 +101,18 @@ def upstream(monkeypatch):
         },
         "mr_commits": [{"id": MR_HEAD_SHA, "message": "GVH1797 adjust payment rounding"}],
         "approvals": {"approved_by": [{"user": {"username": "reviewer"}}]},
+        "image_job": {"id": 77, "status": "success", "name": "publish_image",
+                      "ref": "main", "commit": {"id": SQUASH_SHA},
+                      "pipeline": {"id": 200, "sha": SQUASH_SHA}},
+        "image_manifest": {
+            "schema_version": 1, "commit_sha": SQUASH_SHA,
+            "github": {"repository": "GiddyGiddy/agentic-gitOps-accelerator",
+                       "run_id": 45654910389, "run_attempt": 1},
+            "image": {"source": "example.azurecr.io/agentic-gitops-staging",
+                      "destination": "harbor.example/charts/agentic-gitops-staging",
+                      "tag": f"git-{SQUASH_SHA[:12]}", "digest": IMAGE_DIGEST},
+        },
+        "image_digest": IMAGE_DIGEST,
     }
 
     class GitLab:
@@ -107,11 +124,18 @@ def upstream(monkeypatch):
             return 12
 
         def job(self, project, job):
-            assert (project, job) == (12, 42)
+            assert project == 12
+            if job == 77:
+                return data["image_job"]
+            assert job == 42
             return data["job"]
 
         def artifact_file(self, project, job, path, *, max_bytes):
-            assert (project, job, path, max_bytes) == (12, 42, "gitops-provenance.json", 65536)
+            assert max_bytes == 65536
+            if path == "image-provenance.json":
+                assert (project, job) == (12, 77)
+                return json.dumps(data["image_manifest"]).encode()
+            assert (project, job, path) == (12, 42, "gitops-provenance.json")
             return json.dumps(data["manifest"]).encode()
 
         def merge_base(self, project, first, second):
@@ -151,6 +175,9 @@ def upstream(monkeypatch):
             pass
 
         def artifact(self, project, repository, tag):
+            if repository == "agentic-gitops-staging":
+                assert (project, tag) == ("charts", data["image_manifest"]["image"]["tag"])
+                return {"digest": data["image_digest"]}
             assert (project, repository, tag) == ("charts", "repo/chart", "260801.5")
             return {"digest": data["digest"]}
 
@@ -509,17 +536,21 @@ def test_explicit_backfill_is_durable_and_idempotent(database, settings, upstrea
     from app import traceability
     settings.database_url = str(database.kw["bind"].url)
     monkeypatch.setattr(traceability, "get_settings", lambda: settings)
-    monkeypatch.setattr("sys.argv", ["traceability", "--job-id", "42", "--job-id", "42", "--mr-iid", "412"])
+    monkeypatch.setattr("sys.argv", ["traceability", "--job-id", "42", "--job-id", "42",
+                                     "--mr-iid", "412", "--image-job-id", "77"])
     traceability.main()
     traceability.main()
     with database() as session:
         events = session.scalars(
             select(InboxEvent).where(InboxEvent.source == "trace_backfill").order_by(InboxEvent.id)
         ).all()
-        assert [event.kind for event in events] == ["build", "merge_request"]
+        assert [event.kind for event in events] == ["build", "merge_request", "job"]
         assert events[0].payload == {"project_id": 12, "job_id": 42}
         assert events[1].payload == {
             "project": {"id": 12}, "object_attributes": {"iid": 412, "target_branch": "master"},
+        }
+        assert events[2].payload == {
+            "project_id": 12, "build_id": 77, "build_name": "publish_image", "build_status": "success",
         }
 
 
@@ -607,6 +638,7 @@ def test_jira_query_cites_merge_request_evidence(database, settings, upstream, m
     with database.begin() as session:
         index_build(session, settings, 12, 42)
         index_merge_request(session, settings, 7, 12, 412)
+        index_image_publication(session, settings, 12, 77)
     use_model(monkeypatch, "jira_fix")
     response = execute_query(settings, QueryRequest(question="Which chart contains fix GVH1797?"), database)
     merge_requests = response.result["merge_requests"]
@@ -618,11 +650,82 @@ def test_jira_query_cites_merge_request_evidence(database, settings, upstream, m
     assert evidence["resulting_commit"] == SQUASH_SHA
     assert (evidence["approval_status"], evidence["approvers"]) == ("approved", ["reviewer"])
     assert set(evidence["ticket_locations"]) == {"title", "source_branch", f"commit:{MR_HEAD_SHA}"}
+    image = evidence["published_images"][0]
+    assert (image["job_id"], image["digest"], image["github_run_id"]) == (77, IMAGE_DIGEST, 45654910389)
+    assert image["commit_sha"] == SQUASH_SHA
     assert any(link.endswith("/-/merge_requests/412") for link in response.evidence)
+    assert any(link.endswith("/-/jobs/77") for link in response.evidence)
+    assert any("github.com/GiddyGiddy/agentic-gitOps-accelerator/actions/runs/45654910389/attempts/1" in link
+               for link in response.evidence)
     assert any("Jira integration" in line for line in response.limitations)
+    assert any("digest is the image identity" in line for line in response.limitations)
     description_only = execute_query(settings, QueryRequest(question="Which chart contains fix GVH1801?"), database)
     assert description_only.result["candidates"] == []
     assert description_only.result["merge_requests"][0]["ticket_locations"] == ["description"]
+
+
+def test_image_publication_indexes_verified_and_links_merge_request(database, settings, upstream):
+    with database.begin() as session:
+        mr, _ = index_merge_request(session, settings, 7, 12, 412)
+        record = index_image_publication(session, settings, 12, 77)
+        assert record.digest == IMAGE_DIGEST
+        assert record.image_tag == f"git-{SQUASH_SHA[:12]}"
+        assert record.commit_sha == SQUASH_SHA
+        assert (record.github_repository, record.github_run_id, record.github_run_attempt) == (
+            "GiddyGiddy/agentic-gitOps-accelerator", 45654910389, 1)
+        assert record.image_destination == "harbor.example/charts/agentic-gitops-staging"
+        assert record.merge_request_id == mr.id
+        assert index_image_publication(session, settings, 12, 77).id == record.id
+    with database() as session:
+        assert len(session.scalars(select(TraceImage)).all()) == 1
+
+
+def test_image_link_upgrades_when_merge_request_is_indexed_later(database, settings, upstream):
+    with database.begin() as session:
+        first = index_image_publication(session, settings, 12, 77)
+        assert first.merge_request_id is None
+    with database.begin() as session:
+        mr, _ = index_merge_request(session, settings, 7, 12, 412)
+        again = index_image_publication(session, settings, 12, 77)
+        assert again.merge_request_id == mr.id
+
+
+@pytest.mark.parametrize("failure", ["moved_harbor_tag", "wrong_github_repo", "wrong_destination",
+                                      "non_commit_tag", "commit_mismatch", "unknown_field", "wrong_job"])
+def test_invalid_image_provenance_never_indexes(database, settings, upstream, failure):
+    if failure == "moved_harbor_tag":
+        upstream["image_digest"] = "sha256:" + "9" * 64
+    elif failure == "wrong_github_repo":
+        upstream["image_manifest"]["github"]["repository"] = "intruder/fork"
+    elif failure == "wrong_destination":
+        upstream["image_manifest"]["image"]["destination"] = "harbor.example/other/repository"
+    elif failure == "non_commit_tag":
+        upstream["image_manifest"]["image"]["tag"] = "v1.4.2"
+    elif failure == "commit_mismatch":
+        upstream["image_manifest"]["commit_sha"] = "a" * 40
+    elif failure == "unknown_field":
+        upstream["image_manifest"]["signature"] = "unexpected"
+    else:
+        upstream["image_job"]["name"] = "different"
+    with pytest.raises(ValueError):
+        with database.begin() as session:
+            index_image_publication(session, settings, 12, 77)
+    with database() as session:
+        assert session.scalars(select(TraceImage)).all() == []
+
+
+def test_image_publication_event_indexes_through_worker(database, settings, upstream):
+    event, _ = enqueue(database, "gitlab", "image-published", {"kind": "job", "payload": {
+        "project_id": 12, "build_id": 77, "build_name": "publish_image", "build_status": "success",
+    }})
+    assert process_one(database, build_graph(InMemorySaver()), settings)
+    with database() as session:
+        stored = session.get(InboxEvent, event.id)
+        assert stored.status == "completed"
+        assert stored.result["status"] == "image_indexed"
+        assert stored.result["digest"] == IMAGE_DIGEST
+        assert stored.result["commit_sha"] == SQUASH_SHA
+        assert session.scalar(select(TraceImage)).job_id == 77
 
 
 def test_gitlab_mr_api_reads_and_missing_approvals_return_none():
