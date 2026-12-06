@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import re
+from datetime import datetime, timezone
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.llm.providers import validate_url
 from app.storage.db import create_database
 from app.storage.inbox import enqueue
-from app.storage.models import TraceBuild, TraceFix
+from app.storage.models import TraceBuild, TraceFix, TraceMergeRequest, TraceMrTicket
 from app.tools.gitlab_client import GitLabClient
 from app.tools.harbor_client import HarborClient
 from config.settings import Settings, get_settings
@@ -100,6 +101,129 @@ def validate_traceability_settings(settings: Settings) -> tuple[set[str], tuple[
 def jira_references(text: str, prefixes: tuple[str, ...]) -> set[str]:
     pattern = r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(prefix) for prefix in prefixes) + r")-?\d{1,10}(?![A-Za-z0-9])"
     return {match.group().upper() for match in re.finditer(pattern, text, re.IGNORECASE)}
+
+
+def validate_mr_traceability_settings(settings: Settings) -> tuple[str, ...]:
+    prefixes = tuple(part.strip().upper() for part in settings.traceability_jira_prefixes.split(",") if part.strip())
+    if (
+        not settings.traceability_enabled or not settings.gitlab_poll_project or not prefixes
+        or any(not re.fullmatch(r"[A-Z][A-Z0-9]{1,14}", prefix) for prefix in prefixes)
+    ):
+        raise ValueError("Traceability is disabled or its merge request settings are incomplete")
+    validate_url(settings.gitlab_url, azure=False)
+    return prefixes
+
+
+def _merged_timestamp(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("Merged merge request lacks a merge timestamp")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("Merge timestamp must include a timezone")
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def index_merge_request(
+    session: Session, settings: Settings, event_id: int, project_id: int, iid: int
+) -> tuple[TraceMergeRequest | None, str]:
+    """Index a merged MR from the authorized project; returns (record, status).
+
+    Statuses: indexed, not_merged, unauthorized_project. Approval evidence that the
+    GitLab instance cannot provide is recorded as unknown, never assumed.
+    """
+    prefixes = validate_mr_traceability_settings(settings)
+    if project_id <= 0 or iid <= 0:
+        raise ValueError("Invalid merge request project or IID")
+    gitlab = GitLabClient(settings.gitlab_url, settings.gitlab_token)
+    try:
+        if gitlab.project_id(settings.gitlab_poll_project) != project_id:
+            return None, "unauthorized_project"
+        mr = gitlab.merge_request(project_id, iid)
+        if mr.get("iid") != iid or mr.get("project_id") != project_id:
+            raise ValueError("GitLab returned a mismatched merge request")
+        if mr.get("state") != "merged":
+            return None, "not_merged"
+        sha = mr.get("sha")
+        source_branch, target_branch = mr.get("source_branch"), mr.get("target_branch")
+        title, description = mr.get("title") or "", mr.get("description") or ""
+        if (
+            not isinstance(sha, str) or not SHA.fullmatch(sha)
+            or not isinstance(source_branch, str) or not source_branch or len(source_branch) > 256
+            or not isinstance(target_branch, str) or not target_branch or len(target_branch) > 256
+            or not isinstance(title, str) or len(title) > 10000
+            or not isinstance(description, str) or len(description) > 100000
+        ):
+            raise ValueError("GitLab returned invalid merge request attributes")
+        # A squash or merge commit differs from the MR's own source head; record every SHA.
+        merge_sha, squash_sha = mr.get("merge_commit_sha"), mr.get("squash_commit_sha")
+        for value in (merge_sha, squash_sha):
+            if value is not None and (not isinstance(value, str) or not SHA.fullmatch(value)):
+                raise ValueError("GitLab returned an invalid merge or squash commit SHA")
+        merged_at = _merged_timestamp(mr.get("merged_at"))
+        references: set[tuple[str, str]] = set()
+        for text_value, location in ((title, "title"), (description, "description"),
+                                     (source_branch, "source_branch")):
+            for jira_id in jira_references(text_value, prefixes):
+                references.add((jira_id, location))
+        for commit in gitlab.merge_request_commits(project_id, iid):
+            commit_sha, message = commit.get("id"), commit.get("message")
+            if (
+                not isinstance(commit_sha, str) or not SHA.fullmatch(commit_sha)
+                or not isinstance(message, str) or len(message) > 100000
+            ):
+                raise ValueError("GitLab returned an invalid merge request commit")
+            for jira_id in jira_references(message, prefixes):
+                references.add((jira_id, f"commit:{commit_sha}"))
+        approvals = gitlab.merge_request_approvals(project_id, iid)
+    finally:
+        gitlab.close()
+
+    approvers: list[str] | None
+    if approvals is None:
+        approval_status, approvers = "unknown", None
+    else:
+        approved_by = approvals.get("approved_by")
+        if not isinstance(approved_by, list) or len(approved_by) > 100:
+            raise ValueError("GitLab returned invalid approval evidence")
+        names = set()
+        for entry in approved_by:
+            user = entry.get("user") if isinstance(entry, dict) else None
+            username = user.get("username") if isinstance(user, dict) else None
+            if not isinstance(username, str) or not username or len(username) > 255:
+                raise ValueError("GitLab returned invalid approval evidence")
+            names.add(username)
+        approvers = sorted(names)
+        approval_status = "approved" if approvers else "none_recorded"
+
+    values = {
+        "project_path": settings.gitlab_poll_project, "mr_iid": iid,
+        "source_branch": source_branch, "target_branch": target_branch,
+        "source_commit_sha": sha, "merge_commit_sha": merge_sha, "squash_commit_sha": squash_sha,
+        "merged_at": merged_at,
+    }
+    source = settings.gitlab_url.rstrip("/")
+    record = session.scalar(select(TraceMergeRequest).where(
+        TraceMergeRequest.source == source, TraceMergeRequest.project_id == project_id,
+        TraceMergeRequest.mr_iid == iid,
+    ))
+    if record:
+        if any(getattr(record, key) != value for key, value in values.items()):
+            raise ValueError("Existing merge request provenance conflicts with the current observation")
+        if record.approval_status == "unknown" and approval_status != "unknown":
+            record.approval_status = approval_status
+            record.approvers = approvers
+    else:
+        record = TraceMergeRequest(source=source, project_id=project_id, event_id=event_id,
+                                   approval_status=approval_status, approvers=approvers, **values)
+        session.add(record)
+        session.flush()
+    existing = set(session.execute(select(TraceMrTicket.jira_id, TraceMrTicket.location).where(
+        TraceMrTicket.merge_request_id == record.id,
+    )).all())
+    for jira_id, location in references - existing:
+        session.add(TraceMrTicket(merge_request_id=record.id, jira_id=jira_id, location=location))
+    session.flush()
+    return record, "indexed"
 
 
 def index_build(session: Session, settings: Settings, project_id: int, job_id: int) -> TraceBuild:
@@ -202,27 +326,52 @@ def index_build(session: Session, settings: Settings, project_id: int, job_id: i
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Enqueue explicit GitLab build jobs for traceability backfill")
-    parser.add_argument("--job-id", action="append", type=int, required=True)
+    parser = argparse.ArgumentParser(
+        description="Enqueue explicit GitLab build jobs or merged merge requests for traceability backfill"
+    )
+    parser.add_argument("--job-id", action="append", type=int, default=[])
+    parser.add_argument("--mr-iid", action="append", type=int, default=[])
     args = parser.parse_args()
     settings = get_settings()
-    validate_traceability_settings(settings)
+    if not args.job_id and not args.mr_iid:
+        parser.error("Provide at least one --job-id or --mr-iid")
     if len(args.job_id) > 100 or any(job <= 0 for job in args.job_id):
         parser.error("Provide at most 100 positive job IDs")
+    if len(args.mr_iid) > 100 or any(iid <= 0 for iid in args.mr_iid):
+        parser.error("Provide at most 100 positive merge request IIDs")
+    if args.job_id:
+        validate_traceability_settings(settings)
+    if args.mr_iid:
+        validate_mr_traceability_settings(settings)
     client = GitLabClient(settings.gitlab_url, settings.gitlab_token)
     try:
         project_id = client.project_id(settings.gitlab_poll_project)
+        targets: dict[int, str] = {}
+        for iid in sorted(set(args.mr_iid)):
+            mr = client.merge_request(project_id, iid)
+            target = mr.get("target_branch")
+            if mr.get("iid") != iid or not isinstance(target, str) or not target or len(target) > 256:
+                raise ValueError("GitLab returned an invalid merge request for backfill")
+            targets[iid] = target
     finally:
         client.close()
     engine, factory = create_database(settings.database_url)
     try:
+        source = settings.gitlab_url.rstrip("/")
         for job_id in sorted(set(args.job_id)):
-            source = settings.gitlab_url.rstrip("/")
             identity = hashlib.sha256(f"{source}\n{project_id}\n{job_id}".encode()).hexdigest()
             item, duplicate = enqueue(factory, "trace_backfill", identity, {
                 "kind": "build", "payload": {"project_id": project_id, "job_id": job_id},
             })
             print(f"job={job_id} event={item.id} duplicate={duplicate} status={item.status}")
+        for iid, target in targets.items():
+            identity = hashlib.sha256(f"{source}\n{project_id}\nmr\n{iid}".encode()).hexdigest()
+            item, duplicate = enqueue(factory, "trace_backfill", identity, {
+                "kind": "merge_request",
+                "payload": {"project": {"id": project_id},
+                            "object_attributes": {"iid": iid, "target_branch": target}},
+            })
+            print(f"mr={iid} event={item.id} duplicate={duplicate} status={item.status}")
     finally:
         engine.dispose()
 

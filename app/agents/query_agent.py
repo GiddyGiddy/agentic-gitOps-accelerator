@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import TypedDict
 
 from app.llm.providers import create_provider, validate_url
-from app.storage.models import TraceBuild, TraceDeployment, TraceFix
+from app.storage.models import TraceBuild, TraceDeployment, TraceFix, TraceMergeRequest, TraceMrTicket
 from app.tools.argocd_client import ArgoCDClient
 from app.tools.gitlab_client import GitLabClient
 from app.traceability import jira_references, validate_traceability_settings
@@ -83,11 +83,25 @@ class JiraEvidence(TypedDict):
     patch_path: str | None
 
 
+class MergeRequestEvidence(TypedDict):
+    mr_iid: int
+    source_commit: str
+    merge_commit: str | None
+    squash_commit: str | None
+    resulting_commit: str
+    merged_at: str
+    approval_status: str
+    approvers: list[str] | None
+    ticket_locations: list[str]
+
+
 class JiraResult(TypedDict):
     project: str
     jira_id: str
     candidates: list[JiraEvidence]
     truncated: bool
+    merge_requests: list[MergeRequestEvidence]
+    merge_requests_truncated: bool
 
 
 class OriginCandidate(TypedDict):
@@ -464,6 +478,21 @@ def _jira_query(settings: Settings, request: QueryRequest, projects: set[str], f
             .order_by(TraceBuild.observed_at.desc(), TraceBuild.id.desc(), TraceFix.id)
             .limit(101)
         ).all()
+        merge_requests = session.scalars(
+            select(TraceMergeRequest)
+            .join(TraceMrTicket, TraceMrTicket.merge_request_id == TraceMergeRequest.id)
+            .where(TraceMergeRequest.source == settings.gitlab_url.rstrip("/"),
+                   TraceMergeRequest.project_id == project_id, TraceMrTicket.jira_id == jira_id)
+            .distinct().order_by(TraceMergeRequest.mr_iid.desc()).limit(21)
+        ).all()
+        mr_locations = {
+            record.id: list(session.scalars(
+                select(TraceMrTicket.location).where(
+                    TraceMrTicket.merge_request_id == record.id, TraceMrTicket.jira_id == jira_id,
+                ).order_by(TraceMrTicket.id)
+            ).all())
+            for record in merge_requests[:20]
+        }
     evidence: set[str] = set()
     candidates: list[JiraEvidence] = []
     root = f"{settings.gitlab_url.rstrip('/')}/{quote(project, safe='/')}"
@@ -474,14 +503,28 @@ def _jira_query(settings: Settings, request: QueryRequest, projects: set[str], f
         evidence.add(f"{root}/-/commit/{fix.commit_sha}")
         if fix.evidence_path:
             evidence.add(f"{root}/-/blob/{build.commit_sha}/{quote(fix.evidence_path, safe='/')}")
+    mr_evidence: list[MergeRequestEvidence] = []
+    for record in merge_requests[:20]:
+        mr_evidence.append({
+            "mr_iid": record.mr_iid, "source_commit": record.source_commit_sha,
+            "merge_commit": record.merge_commit_sha, "squash_commit": record.squash_commit_sha,
+            "resulting_commit": (
+                record.squash_commit_sha or record.merge_commit_sha or record.source_commit_sha
+            ),
+            "merged_at": record.merged_at, "approval_status": record.approval_status,
+            "approvers": record.approvers, "ticket_locations": mr_locations[record.id],
+        })
+        evidence.add(f"{root}/-/merge_requests/{record.mr_iid}")
     return QueryResponse(
         intent="jira_fix", observed_at=datetime.now(timezone.utc),
-        result={"project": project, "jira_id": jira_id, "candidates": candidates, "truncated": len(rows) > 100},
+        result={"project": project, "jira_id": jira_id, "candidates": candidates, "truncated": len(rows) > 100,
+                "merge_requests": mr_evidence, "merge_requests_truncated": len(merge_requests) > 20},
         evidence=sorted(evidence),
         limitations=[
             "Candidates are based on CI manifest claims and Git ancestry; they do not prove the fix is packaged or effective.",
             "Only explicitly listed fix commits and configured Jira prefixes are indexed; missing results do not prove absence.",
             "Harbor tag-to-digest verification reflects the index observation time; tags may move later.",
+            "Merge request ticket references are text matches and approval evidence may be unknown; verifying the ticket itself requires a Jira integration.",
         ],
     )
 

@@ -20,7 +20,7 @@ from app.supervisor.graph import build_graph
 from app.supervisor.guardrails import PolicyViolation, require_approver
 from app.tools.argocd_client import ArgoCDClient
 from app.tools.gitlab_client import GitLabClient
-from app.traceability import SHA, build_job_names, index_build
+from app.traceability import SHA, build_job_names, index_build, index_merge_request
 from config.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -76,6 +76,15 @@ def handle_event(session: Session, item: InboxEvent, settings: Settings) -> dict
                          "body": "GitOps routing violations:\n" + "\n".join(violations)},
             ))
         result = {"status": "evaluated", "violations": violations}
+        if settings.traceability_enabled:
+            record, trace_status = index_merge_request(session, settings, item.id, project_id, iid)
+            trace: dict = {"status": trace_status}
+            if record is not None:
+                trace["resulting_commit"] = (
+                    record.squash_commit_sha or record.merge_commit_sha or record.source_commit_sha
+                )
+                trace["approval"] = record.approval_status
+            result["merge_request_trace"] = trace
         if settings.llm_enabled and findings:
             categories = tuple(FindingCategory(value) for value in sorted({finding.category for finding in findings}))
             result["advisory"] = generate_advisory(settings, AdvisoryInput(task="routing", categories=categories))

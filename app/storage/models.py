@@ -125,6 +125,35 @@ class TraceTag(Base):
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class TraceMergeRequest(Base):
+    __tablename__ = "trace_merge_requests"
+    __table_args__ = (UniqueConstraint("source", "project_id", "mr_iid"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(512))
+    project_id: Mapped[int]
+    project_path: Mapped[str] = mapped_column(String(300))
+    event_id: Mapped[int]
+    mr_iid: Mapped[int]
+    source_branch: Mapped[str] = mapped_column(String(256))
+    target_branch: Mapped[str] = mapped_column(String(256))
+    source_commit_sha: Mapped[str] = mapped_column(String(64))
+    merge_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    squash_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    merged_at: Mapped[str] = mapped_column(String(64))
+    approval_status: Mapped[str] = mapped_column(String(32))
+    approvers: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TraceMrTicket(Base):
+    __tablename__ = "trace_mr_tickets"
+    __table_args__ = (UniqueConstraint("merge_request_id", "jira_id", "location"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    merge_request_id: Mapped[int] = mapped_column(ForeignKey("trace_merge_requests.id"))
+    jira_id: Mapped[str] = mapped_column(String(64), index=True)
+    location: Mapped[str] = mapped_column(String(128))
+
+
 class TraceDeployment(Base):
     __tablename__ = "trace_deployments"
     __table_args__ = (UniqueConstraint("event_id", "application", "repository"),)

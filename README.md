@@ -56,7 +56,15 @@ does not replace them or write directly to workload clusters.
    finding categories; deterministic code, not the model, decides the result.
 5. **Connect evidence.** Optional traceability indexes validated CI manifests,
    GitLab commits and Harbor chart digests, and can record deployment
-   observations. Coverage depends on configuration and available artifacts:
+   observations. Merged merge requests from the configured authorized project
+   are indexed with the project identity, MR IID, source, merge and squash
+   commit SHAs (a squashed result commit differs from the MR's own commits),
+   merge time, ticket references with the location they were found in, and
+   available approval evidence; when historical approval evidence is
+   unavailable the index records `unknown` rather than assuming approval. A
+   ticket ID found in merge request text is a reference only: verifying the
+   ticket itself requires a Jira integration, which this control plane does not
+   have. Coverage depends on configuration and available artifacts:
    this is not a complete or independently verified deployment history.
 6. **Investigate and act.** An authorized user can ask read-only questions in
    the console or API, inspect evidence and limitations, and, when configured,
@@ -301,7 +309,8 @@ To observe jobs by polling, set `GITOPS_GITLAB_BUILD_POLL_ENABLED=true`.
 Only the latest 100 successful jobs are considered, the first snapshot skips
 existing jobs, and the interval must be at least 30 seconds. To enqueue known
 historical build IDs, run `python -m app.traceability --job-id 42 --job-id 43`
-with the same database and configuration as the worker. The worker must be
+with the same database and configuration as the worker; add `--mr-iid 412` to
+backfill merged merge requests the same way. The worker must be
 running; backfill does not discover jobs or recreate missing artifacts.
 Deployment CSVs contain no digest, so they cannot prove which indexed package
 was deployed. Candidate Jira and release-origin answers can be incomplete;
