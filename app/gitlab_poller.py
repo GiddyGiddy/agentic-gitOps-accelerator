@@ -14,7 +14,7 @@ from app.storage.db import create_database
 from app.storage.inbox import workflow_thread
 from app.storage.models import GitLabPollState, InboxEvent, utcnow
 from app.tools.gitlab_client import GitLabClient
-from app.traceability import build_job_names, deploy_job_names, validate_traceability_settings
+from app.traceability import build_job_names, deploy_job_names, image_job_names, validate_traceability_settings
 from config.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -119,9 +119,11 @@ def poll_build_jobs_once(factory: sessionmaker[Session], settings: Settings, cli
     validate_traceability_settings(settings)
     names = build_job_names(settings)
     deploy_names = deploy_job_names(settings)
+    image_names = image_job_names(settings)
     source = (
         f"gitlab-build-jobs\n{settings.gitlab_url.rstrip('/')}\n{settings.gitlab_poll_project}\n"
         + "\n".join(sorted(names)) + "\ndeploy\n" + "\n".join(sorted(deploy_names))
+        + "\nimage\n" + "\n".join(sorted(image_names))
     )
     source_key = hashlib.sha256(source.encode()).hexdigest()
     with factory.begin() as session:
@@ -139,7 +141,7 @@ def poll_build_jobs_once(factory: sessionmaker[Session], settings: Settings, cli
             logger.warning("GitLab build job window is full; older successful jobs may require backfill")
         observations: dict[str, dict] = {}
         for job in jobs:
-            if job.get("name") not in names | deploy_names:
+            if job.get("name") not in names | deploy_names | image_names:
                 continue
             job_id = job.get("id")
             if type(job_id) is not int or job_id <= 0 or job.get("status") != "success":

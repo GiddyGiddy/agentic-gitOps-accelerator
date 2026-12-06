@@ -135,6 +135,26 @@ triggered by a real pending job has not been. Enabling it with
 The runner config template is
 [`image-publisher-runner.toml.example`](deploy/staging/image-publisher-runner.toml.example)
 (token never in the repository).
+
+### Indexing image publications
+
+When traceability and the image settings (`TRACEABILITY_IMAGE_JOBS`,
+`TRACEABILITY_IMAGE_REPOSITORY`, `TRACEABILITY_GITHUB_REPOSITORY`) are
+configured, the worker indexes each successful publish job: it re-fetches the
+job from GitLab, validates the `image-provenance.json` artifact against a
+strict schema, requires the recorded GitHub repository and publication target
+to match the configured values, requires the tag to be the commit-derived
+`git-<commit12>` form, and requires Harbor to resolve that tag to the claimed
+digest before the record is stored. The record keeps the GitLab job, GitHub
+run ID and attempt, full commit SHA, image repositories, tag and digest, and
+links to the indexed merged merge request whose resulting commit matches, when
+exactly one does (a link found later is added on re-observation). GitHub run
+metadata is recorded from the publish job's already-validated evidence; the
+indexer does not re-download the GitHub artifact. Backfill known publish jobs
+with `--image-job-id` on the traceability backfill CLI. The publisher tags
+images only as `git-<commit12>`: the digest is the identity, and a
+human-readable version tag such as `v1.4.2` would need its own governance
+(who may move it, when) before the index could treat it as evidence.
 ## Run locally
 
 Requires Python 3.11+ and PostgreSQL. From the project root:
@@ -185,6 +205,10 @@ Important variables:
 | `TRACEABILITY_HARBOR_PROJECT`, `TRACEABILITY_HARBOR_REPOSITORY` | Exact authorized chart registry coordinates |
 | `TRACEABILITY_JIRA_PREFIXES` | Comma-separated Jira key prefixes, e.g. `GVH` |
 | `TRACEABILITY_PATCH_DIRECTORY` | Repository directory containing patch files; default `chart-patch-files` |
+| `TRACEABILITY_IMAGE_JOBS` | Comma-separated exact successful image publication job names, e.g. `publish_image` |
+| `TRACEABILITY_IMAGE_REPOSITORY` | Exact Harbor image repository `project/repository` the publisher targets |
+| `TRACEABILITY_GITHUB_REPOSITORY` | Exact GitHub `owner/repo` whose workflow produced the digest evidence |
+| `TRACEABILITY_IMAGE_PROVENANCE_PATH` | Publish-job artifact path; default `image-provenance.json` |
 | `ARGOCD_URL`, `ARGOCD_TOKEN`, `ARGOCD_CA_CERT_FILE`, `ARGOCD_WEBHOOK_SECRET` | Read-only Argo CD API, optional trusted CA PEM path, and separate notification secret |
 | `DEPLOY_CSV_PATH` | Artifact path within a GitLab job, default `deploy_output.csv` |
 | `HARBOR_URL`, `HARBOR_USERNAME`, `HARBOR_PASSWORD` | Harbor read-only integration credentials |

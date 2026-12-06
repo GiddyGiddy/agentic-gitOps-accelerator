@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, JSON, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -152,6 +152,31 @@ class TraceMrTicket(Base):
     merge_request_id: Mapped[int] = mapped_column(ForeignKey("trace_merge_requests.id"))
     jira_id: Mapped[str] = mapped_column(String(64), index=True)
     location: Mapped[str] = mapped_column(String(128))
+
+
+class TraceImage(Base):
+    __tablename__ = "trace_images"
+    __table_args__ = (UniqueConstraint("source", "project_id", "job_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(512))
+    project_id: Mapped[int]
+    project_path: Mapped[str] = mapped_column(String(300))
+    job_id: Mapped[int]
+    pipeline_id: Mapped[int]
+    job_name: Mapped[str] = mapped_column(String(256))
+    commit_sha: Mapped[str] = mapped_column(String(64), index=True)
+    ref: Mapped[str] = mapped_column(String(256))
+    github_repository: Mapped[str] = mapped_column(String(300))
+    github_run_id: Mapped[int] = mapped_column(BigInteger)
+    github_run_attempt: Mapped[int]
+    image_source: Mapped[str] = mapped_column(String(512))
+    image_destination: Mapped[str] = mapped_column(String(512))
+    image_tag: Mapped[str] = mapped_column(String(256))
+    digest: Mapped[str] = mapped_column(String(71))
+    provenance_path: Mapped[str] = mapped_column(String(512))
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    merge_request_id: Mapped[int | None] = mapped_column(ForeignKey("trace_merge_requests.id"), nullable=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class TraceDeployment(Base):

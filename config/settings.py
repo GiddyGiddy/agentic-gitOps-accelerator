@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     traceability_harbor_repository: str = ""
     traceability_jira_prefixes: str = ""
     traceability_patch_directory: str = "chart-patch-files"
+    traceability_image_jobs: str = ""
+    traceability_image_repository: str = ""
+    traceability_github_repository: str = ""
+    traceability_image_provenance_path: str = "image-provenance.json"
     argocd_url: str = ""
     argocd_token: str = Field(default="", repr=False)
     argocd_ca_cert_file: str = ""
