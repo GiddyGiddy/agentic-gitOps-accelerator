@@ -96,6 +96,28 @@ class GitLabClient:
             raise ValueError("GitLab returned an invalid job")
         return result
 
+    def merge_request(self, project: int | str, iid: int) -> dict:
+        response = self.client.get(f"projects/{self._project(project)}/merge_requests/{iid}")
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict):
+            raise ValueError("GitLab returned an invalid merge request")
+        return result
+
+    def merge_request_commits(self, project: int | str, iid: int) -> list[dict]:
+        return self._pages(f"projects/{self._project(project)}/merge_requests/{iid}/commits", {})
+
+    def merge_request_approvals(self, project: int | str, iid: int) -> dict | None:
+        """Read approval evidence; None means the evidence is unavailable, not that nobody approved."""
+        response = self.client.get(f"projects/{self._project(project)}/merge_requests/{iid}/approvals")
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict):
+            raise ValueError("GitLab returned an invalid approvals response")
+        return result
+
     def commit(self, project: int | str, revision: str) -> dict:
         response = self.client.get(f"projects/{self._project(project)}/repository/commits/{quote(revision, safe='')}")
         response.raise_for_status()

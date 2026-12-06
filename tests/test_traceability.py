@@ -14,11 +14,11 @@ from app.main import app, settings as api_settings
 from app.storage.db import create_database
 from app.storage.inbox import enqueue
 from app.storage.migrate import migrate
-from app.storage.models import InboxEvent, TraceBuild, TraceDeployment, TraceFix, TraceTag
+from app.storage.models import InboxEvent, TraceBuild, TraceDeployment, TraceFix, TraceMergeRequest, TraceMrTicket, TraceTag
 from app.supervisor.graph import build_graph
 from app.tools.gitlab_client import GitLabClient
 from app.tools.harbor_client import HarborClient
-from app.traceability import index_build
+from app.traceability import index_build, index_merge_request
 from app.worker import process_one
 from config.settings import Settings, get_settings
 
@@ -26,6 +26,8 @@ from config.settings import Settings, get_settings
 BUILD_SHA = "a" * 40
 FIX_SHA = "b" * 40
 DIGEST = "sha256:" + "c" * 64
+MR_HEAD_SHA = "e" * 40
+SQUASH_SHA = "f" * 40
 
 
 def test_harbor_password_file_takes_precedence_and_rejects_invalid_values(tmp_path, monkeypatch):
@@ -85,6 +87,15 @@ def upstream(monkeypatch):
             "fixes": [{"commit_sha": FIX_SHA, "patch_paths": ["chart-patch-files/GVH1797/patch.yaml"]}],
         },
         "digest": DIGEST, "ancestor": FIX_SHA, "calls": [], "tags": [],
+        "mr": {
+            "iid": 412, "project_id": 12, "state": "merged",
+            "title": "GVH1797: payment rounding fix", "description": "Also implements GVH1801",
+            "source_branch": "feature/GVH1797-payment", "target_branch": "master",
+            "sha": MR_HEAD_SHA, "merge_commit_sha": None, "squash_commit_sha": SQUASH_SHA,
+            "merged_at": "2026-12-01T10:00:00Z",
+        },
+        "mr_commits": [{"id": MR_HEAD_SHA, "message": "GVH1797 adjust payment rounding"}],
+        "approvals": {"approved_by": [{"user": {"username": "reviewer"}}]},
     }
 
     class GitLab:
@@ -113,6 +124,18 @@ def upstream(monkeypatch):
         def repository_file(self, project, path, ref):
             data["calls"].append((project, path, ref))
             return b"patch content is not sent to the model"
+
+        def merge_request(self, project, iid):
+            assert (project, iid) == (12, 412)
+            return data["mr"]
+
+        def merge_request_commits(self, project, iid):
+            assert (project, iid) == (12, 412)
+            return data["mr_commits"]
+
+        def merge_request_approvals(self, project, iid):
+            assert (project, iid) == (12, 412)
+            return data["approvals"]
 
         def release_tags(self, project):
             return [tag for tag in data["tags"] if tag["name"].startswith("REL/")]
@@ -486,10 +509,137 @@ def test_explicit_backfill_is_durable_and_idempotent(database, settings, upstrea
     from app import traceability
     settings.database_url = str(database.kw["bind"].url)
     monkeypatch.setattr(traceability, "get_settings", lambda: settings)
-    monkeypatch.setattr("sys.argv", ["traceability", "--job-id", "42", "--job-id", "42"])
+    monkeypatch.setattr("sys.argv", ["traceability", "--job-id", "42", "--job-id", "42", "--mr-iid", "412"])
     traceability.main()
     traceability.main()
     with database() as session:
-        events = session.scalars(select(InboxEvent).where(InboxEvent.source == "trace_backfill")).all()
-        assert len(events) == 1
+        events = session.scalars(
+            select(InboxEvent).where(InboxEvent.source == "trace_backfill").order_by(InboxEvent.id)
+        ).all()
+        assert [event.kind for event in events] == ["build", "merge_request"]
         assert events[0].payload == {"project_id": 12, "job_id": 42}
+        assert events[1].payload == {
+            "project": {"id": 12}, "object_attributes": {"iid": 412, "target_branch": "master"},
+        }
+
+
+def test_merged_mr_indexes_shas_tickets_and_approval_evidence(database, settings, upstream):
+    with database.begin() as session:
+        record, status = index_merge_request(session, settings, 7, 12, 412)
+        assert status == "indexed"
+        assert (record.project_path, record.mr_iid) == ("team/chart", 412)
+        assert record.source_commit_sha == MR_HEAD_SHA
+        assert record.squash_commit_sha == SQUASH_SHA
+        assert record.merge_commit_sha is None
+        assert record.merged_at == "2026-12-01T10:00:00+00:00"
+        assert record.approval_status == "approved"
+        assert record.approvers == ["reviewer"]
+        again, again_status = index_merge_request(session, settings, 8, 12, 412)
+        assert (again.id, again_status) == (record.id, "indexed")
+    with database() as session:
+        assert len(session.scalars(select(TraceMergeRequest)).all()) == 1
+        tickets = session.scalars(select(TraceMrTicket)).all()
+        assert {(ticket.jira_id, ticket.location) for ticket in tickets} == {
+            ("GVH1797", "title"), ("GVH1801", "description"),
+            ("GVH1797", "source_branch"), ("GVH1797", f"commit:{MR_HEAD_SHA}"),
+        }
+
+
+def test_unavailable_approval_evidence_is_unknown_never_assumed(database, settings, upstream):
+    upstream["approvals"] = None
+    with database.begin() as session:
+        record, _ = index_merge_request(session, settings, 7, 12, 412)
+        assert (record.approval_status, record.approvers) == ("unknown", None)
+    upstream["approvals"] = {"approved_by": []}
+    with database.begin() as session:
+        record, _ = index_merge_request(session, settings, 8, 12, 412)
+        assert (record.approval_status, record.approvers) == ("none_recorded", [])
+
+
+def test_unmerged_or_unauthorized_merge_requests_are_not_indexed(database, settings, upstream):
+    upstream["mr"]["state"] = "opened"
+    with database.begin() as session:
+        assert index_merge_request(session, settings, 7, 12, 412) == (None, "not_merged")
+        assert index_merge_request(session, settings, 7, 13, 412) == (None, "unauthorized_project")
+    with database() as session:
+        assert session.scalars(select(TraceMergeRequest)).all() == []
+        assert session.scalars(select(TraceMrTicket)).all() == []
+
+
+def test_conflicting_mr_observation_preserves_original_record(database, settings, upstream):
+    with database.begin() as session:
+        index_merge_request(session, settings, 7, 12, 412)
+    upstream["mr"]["squash_commit_sha"] = "d" * 40
+    with pytest.raises(ValueError, match="conflicts"):
+        with database.begin() as session:
+            index_merge_request(session, settings, 8, 12, 412)
+    with database() as session:
+        assert session.scalar(select(TraceMergeRequest)).squash_commit_sha == SQUASH_SHA
+
+
+def test_merge_request_event_indexes_trace_through_worker(database, settings, upstream, monkeypatch):
+    class WorkerGitLab:
+        def __init__(self, *args):
+            pass
+
+        def changes(self, project_id, mr_iid):
+            return [{"new_path": "README.md", "old_path": "README.md", "diff": "+docs\n"}]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("app.worker.GitLabClient", WorkerGitLab)
+    event, _ = enqueue(database, "gitlab", "mr-merged", {
+        "kind": "merge_request",
+        "payload": {"project": {"id": 12}, "object_attributes": {"iid": 412, "target_branch": "master"}},
+    })
+    assert process_one(database, build_graph(InMemorySaver()), settings)
+    with database() as session:
+        stored = session.get(InboxEvent, event.id)
+        assert stored.status == "completed"
+        assert stored.result["merge_request_trace"] == {
+            "status": "indexed", "resulting_commit": SQUASH_SHA, "approval": "approved",
+        }
+        assert session.scalar(select(TraceMergeRequest)).event_id == event.id
+
+
+def test_jira_query_cites_merge_request_evidence(database, settings, upstream, monkeypatch):
+    with database.begin() as session:
+        index_build(session, settings, 12, 42)
+        index_merge_request(session, settings, 7, 12, 412)
+    use_model(monkeypatch, "jira_fix")
+    response = execute_query(settings, QueryRequest(question="Which chart contains fix GVH1797?"), database)
+    merge_requests = response.result["merge_requests"]
+    assert len(merge_requests) == 1 and not response.result["merge_requests_truncated"]
+    evidence = merge_requests[0]
+    assert evidence["mr_iid"] == 412
+    assert (evidence["source_commit"], evidence["merge_commit"], evidence["squash_commit"]) == (
+        MR_HEAD_SHA, None, SQUASH_SHA)
+    assert evidence["resulting_commit"] == SQUASH_SHA
+    assert (evidence["approval_status"], evidence["approvers"]) == ("approved", ["reviewer"])
+    assert set(evidence["ticket_locations"]) == {"title", "source_branch", f"commit:{MR_HEAD_SHA}"}
+    assert any(link.endswith("/-/merge_requests/412") for link in response.evidence)
+    assert any("Jira integration" in line for line in response.limitations)
+    description_only = execute_query(settings, QueryRequest(question="Which chart contains fix GVH1801?"), database)
+    assert description_only.result["candidates"] == []
+    assert description_only.result["merge_requests"][0]["ticket_locations"] == ["description"]
+
+
+def test_gitlab_mr_api_reads_and_missing_approvals_return_none():
+    def handle(request):
+        if request.url.path.endswith("/approvals"):
+            return httpx.Response(404)
+        if request.url.path.endswith("/commits"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={"iid": 412})
+
+    client = GitLabClient("https://gitlab.example", "token")
+    client.client.close()
+    client.client = httpx.Client(base_url="https://gitlab.example/api/v4/",
+                                 transport=httpx.MockTransport(handle))
+    try:
+        assert client.merge_request("team/chart", 412) == {"iid": 412}
+        assert client.merge_request_commits("team/chart", 412) == []
+        assert client.merge_request_approvals("team/chart", 412) is None
+    finally:
+        client.close()
