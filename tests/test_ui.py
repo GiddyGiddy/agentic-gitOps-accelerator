@@ -1,4 +1,6 @@
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import jwt
@@ -8,6 +10,7 @@ from fastapi.testclient import TestClient
 
 import app.main as main
 import app.ui as ui
+from app.agents.query_agent import QueryRequest
 from app.storage.db import create_database
 from app.storage.migrate import migrate
 from app.storage.models import InboxEvent
@@ -179,6 +182,53 @@ def test_query_and_rollback_approval_use_server_identity(console, monkeypatch):
     assert response.status_code == 200
     assert calls["approval"] == ("plan", ACTOR, fingerprint, "server-rollback-secret")
     assert "server-rollback-secret" not in response.text
+
+
+def test_console_forwards_validated_trace_selectors_and_rejects_malformed_ones(console, monkeypatch):
+    client, _, _ = console
+    sign_in(client)
+    headers = csrf(client)
+    seen = []
+
+    def query(payload, request, secret):
+        seen.append((payload, secret))
+        return {"intent": "full_traceability", "result": {}, "evidence": [], "limitations": [], "observed_at": "now"}
+
+    monkeypatch.setattr(main, "query", query)
+    selectors = {
+        "question": "Trace the selected change end to end", "intent": "full_traceability",
+        "digest": "sha256:" + "a" * 64, "image_repository": "charts/agentic-gitops-staging",
+        "through": "bundle", "application": "viseca-prod",
+    }
+    assert client.post("/console/api/query", json=selectors, headers=headers).status_code == 200
+    payload, secret = seen[0]
+    assert (payload.digest, payload.image_repository, payload.through, payload.intent) == (
+        selectors["digest"], selectors["image_repository"], "bundle", "full_traceability")
+    assert secret == "query-server-secret"
+    assert client.post("/console/api/query", json={"question": "trace", "mr_iid": 412}, headers=headers).status_code == 200
+    assert seen[1][0].mr_iid == 412
+    for malformed in ({"digest": "sha256:short"}, {"mr_iid": "412abc"}, {"mr_iid": 0}, {"through": "jira"},
+                      {"commit_sha": "3e9f462"}, {"image_repository": "Not A Repo"}, {"unknown_field": 1}):
+        response = client.post("/console/api/query", json={"question": "trace", **malformed}, headers=headers)
+        assert response.status_code == 422, malformed
+    assert len(seen) == 2
+    # the console never accepts a trace without the CSRF-bound session
+    assert client.post("/console/api/query", json=selectors).status_code in {401, 403}
+
+
+def test_console_form_exposes_every_selector_and_renders_the_chain_without_unsafe_dom():
+    root = Path(ui.__file__).parent / "ui_static"
+    html, script, css = [(root / name).read_text(encoding="utf-8") for name in ("index.html", "app.js", "style.css")]
+    form = re.search(r'<form id="query-form".*?</form>', html, re.DOTALL).group(0)
+    names = set(re.findall(r'name="(\w+)"', form))
+    assert {"digest", "commit_sha", "mr_iid", "image_tag", "image_repository", "through", "intent",
+            "jira_id", "application", "question"} <= names
+    assert names <= set(QueryRequest.model_fields), "every console field must be a validated request field"
+    assert "renderTrace" in script and "full_traceability" in script
+    for status in ("verified", "claimed", "unknown", "conflicting"):
+        assert f"status-{status}" in css
+    assert not any(token in script for token in ("innerHTML", "insertAdjacentHTML", "eval(", "document.write"))
+    assert "style=" not in html and "onclick=" not in html and "<script>" not in html
 
 
 def test_console_approves_real_bundle_with_signed_in_actor(console, settings, upstream, monkeypatch):

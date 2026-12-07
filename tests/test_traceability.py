@@ -5,7 +5,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
-from sqlalchemy import select
+from pydantic import ValidationError
+from sqlalchemy import delete, select
 
 from app.agents.query_agent import QueryError, QueryRequest, execute_query
 from app.gitlab_poller import poll_build_jobs_once, poll_once
@@ -541,14 +542,21 @@ def _deployment_fakes(monkeypatch, evidence_body, *, revision=DEPLOY_CONFIG_SHA,
     monkeypatch.setattr("app.worker.ArgoCDClient", Argo)
 
 
-def _approved_bundle(database):
+def _approved_bundle(database, *, applications=("viseca-prod",), project="team/chart", image_builds=None,
+                     approved=True):
+    manifest = {
+        "project": project,
+        "chart": {"digest": DIGEST},
+        "environments": [{"application": application, "config_revision": DEPLOY_CONFIG_SHA,
+                          "images": [{"repository": "team/backend", "digest": IMAGE_DIGEST}]}
+                         for application in applications],
+    }
+    if image_builds is not None:
+        manifest["image_builds"] = image_builds
     with database.begin() as session:
-        session.add(ReleaseBundle(fingerprint=BUNDLE_FP, created_by="manager", manifest={
-            "chart": {"digest": DIGEST},
-            "environments": [{"application": "viseca-prod", "config_revision": DEPLOY_CONFIG_SHA,
-                              "images": [{"repository": "team/backend", "digest": IMAGE_DIGEST}]}],
-        }))
-        session.add(BundleApproval(bundle_fingerprint=BUNDLE_FP, request_id="req-1", actor="manager"))
+        session.add(ReleaseBundle(fingerprint=BUNDLE_FP, created_by="manager", manifest=manifest))
+        if approved:
+            session.add(BundleApproval(bundle_fingerprint=BUNDLE_FP, request_id="req-1", actor="manager"))
 
 
 def _evidence(**overrides):
@@ -612,7 +620,18 @@ def test_conflicting_deployment_evidence_fails_the_event(database, settings, ups
         assert session.scalars(select(TraceDeployment)).all() == []
 
 
-def test_artifact_trace_links_every_claim_with_status(database, settings, upstream):
+TAG = f"git-{SQUASH_SHA[:12]}"
+IMAGE_REPOSITORY = "charts/agentic-gitops-staging"
+OTHER_IMAGE_DIGEST = "sha256:" + "8" * 64
+FULL_CHAIN = {
+    "jira_tickets": "claimed", "merge_request": "verified", "merge_approval": "verified",
+    "source_commit": "verified", "image_publication": "verified", "chart_build": "verified",
+    "bundle": "verified", "deployment": "verified", "runtime": "verified",
+}
+
+
+def _index_chain(database, settings, *, deployment=True, applications=("viseca-prod",), config_match="match",
+                 runtime="match", declared_images=None, **bundle_options):
     with database.begin() as session:
         index_merge_request(session, settings, 7, 12, 412)
         index_image_publication(session, settings, 12, 77)
@@ -624,70 +643,322 @@ def test_artifact_trace_links_every_claim_with_status(database, settings, upstre
             harbor_tag="0.1.0-ci.1.99", digest=DIGEST, manifest_path="gitops-provenance.json",
             manifest_sha256="1" * 64,
         ))
-    _approved_bundle(database)
-    with database.begin() as session:
-        session.add(TraceDeployment(
-            source="https://gitlab.example", event_id=99, project_id=12, job_id=43,
-            application="viseca-prod", chart_version="260801.5", repository="repo/chart",
-            artifact_path="deploy_output.csv", sync_status="Synced", health_status="Healthy",
-            comparison_revision=DEPLOY_CONFIG_SHA, bundle_fingerprint=BUNDLE_FP,
-            declared_config_revision=DEPLOY_CONFIG_SHA, declared_chart_digest=DIGEST,
-            declared_image_digests=[IMAGE_DIGEST], evidence_sha256="0" * 64,
-            bundle_status="approved", config_revision_match="match",
-            runtime_images=["harbor.example/team/backend@sha256:" + "9" * 64],
-            runtime_image_match="mismatch",
-        ))
-    response = execute_query(settings, QueryRequest(question="trace", digest=IMAGE_DIGEST), database)
-    assert response.intent == "artifact_trace"
-    assert response.result["anchor"] == {"field": "digest", "value": IMAGE_DIGEST}
-    statuses = {link["link"]: link["status"] for link in response.result["links"]}
-    assert statuses == {
-        "source_commit": "verified", "merge_request": "verified", "jira_tickets": "claimed",
-        "image_publication": "verified", "chart_build": "verified", "bundle": "verified",
-        "deployment": "verified", "runtime": "conflicting",
-    }
-    by_name = {link["link"]: link for link in response.result["links"]}
-    assert by_name["merge_request"]["evidence"]["approval_status"] == "approved"
-    references = {(entry["jira_id"], entry["location"])
-                  for entry in by_name["jira_tickets"]["evidence"]["references"]}
-    assert ("GVH1797", "title") in references
-    assert by_name["image_publication"]["evidence"]["artifacts_expire_at"] == "2027-12-07T00:00:00Z"
-    assert by_name["bundle"]["evidence"]["approval_request_id"] == "req-1"
-    assert by_name["runtime"]["evidence"]["runtime_image_match"] == "mismatch"
-    assert all(link["observed_at"] for link in response.result["links"])
-    assert any(link.endswith("/-/merge_requests/412") for link in response.evidence)
+    _approved_bundle(database, applications=applications, **bundle_options)
+    if deployment:
+        with database.begin() as session:
+            for application in applications:
+                session.add(TraceDeployment(
+                    source="https://gitlab.example", event_id=99, project_id=12, job_id=43,
+                    application=application, chart_version="260801.5", repository="repo/chart",
+                    artifact_path="deploy_output.csv", sync_status="Synced", health_status="Healthy",
+                    comparison_revision=DEPLOY_CONFIG_SHA, bundle_fingerprint=BUNDLE_FP,
+                    declared_config_revision=DEPLOY_CONFIG_SHA, declared_chart_digest=DIGEST,
+                    declared_image_digests=declared_images or [IMAGE_DIGEST], evidence_sha256="0" * 64,
+                    bundle_status="approved", config_revision_match=config_match,
+                    runtime_images=[f"harbor.example/team/backend@{IMAGE_DIGEST}"] if runtime == "match" else [],
+                    runtime_image_match=runtime,
+                ))
+
+
+def _trace(settings, database, **fields):
+    # jira_id and application are shared with other intents, so a structured trace names its intent.
+    fields.setdefault("intent", "full_traceability")
+    return execute_query(settings, QueryRequest(question="trace the chain", **fields), database)
+
+
+def _statuses(response):
+    return {link["link"]: link["status"] for link in response.result["links"]}
+
+
+def test_trace_complete_chain_is_verified_from_every_selector(database, settings, upstream):
+    _index_chain(database, settings)
+    response = _trace(settings, database, digest=IMAGE_DIGEST)
+    result = response.result
+    assert response.intent == "full_traceability"
+    assert (result["outcome"], result["anchor"]) == ("resolved", {"field": "digest", "value": IMAGE_DIGEST})
+    assert _statuses(response) == FULL_CHAIN
+    assert result["overall"]["status"] == "verified" and result["overall"]["blocking"] == []
+    assert result["overall"]["required_stages"] == [
+        "merge_request", "source_commit", "image", "bundle", "deployment", "runtime"]
+    links = {link["link"]: link for link in result["links"]}
+    assert [link["link"] for link in result["links"]] == [
+        "jira_tickets", "merge_request", "merge_approval", "source_commit", "image_publication",
+        "chart_build", "bundle", "deployment", "runtime"]
+    assert all(link["observed_at"] for link in result["links"])
+    assert links["merge_approval"]["evidence"]["approvers"] == ["reviewer"]
+    assert links["merge_request"]["evidence"]["resulting_commit"] == SQUASH_SHA
+    assert {(ref["jira_id"], ref["location"]) for ref in links["jira_tickets"]["evidence"]["references"]} >= {
+        ("GVH1797", "title")}
+    assert links["image_publication"]["evidence"]["artifacts_expire_at"] == "2027-12-07T00:00:00Z"
+    assert links["bundle"]["evidence"]["approval_request_id"] == "req-1"
+    assert links["jira_tickets"]["required"] is False and links["runtime"]["required"] is True
+    assert any(url.endswith("/-/merge_requests/412") for url in response.evidence)
     assert any("digest is the image identity" in line for line in response.limitations)
-    # anchors by commit, tag and MR resolve the same chain
-    for anchor in (QueryRequest(question="trace", commit_sha=SQUASH_SHA),
-                   QueryRequest(question="trace", image_tag=f"git-{SQUASH_SHA[:12]}"),
-                   QueryRequest(question="trace", mr_iid=412)):
-        again = execute_query(settings, anchor, database)
-        assert {link["link"]: link["status"] for link in again.result["links"]} == statuses
+    # every selector that identifies the chain reaches the same verified answer
+    for fields in (
+        {"commit_sha": SQUASH_SHA}, {"mr_iid": 412}, {"application": "viseca-prod"},
+        {"image_tag": TAG, "image_repository": IMAGE_REPOSITORY},
+        {"digest": IMAGE_DIGEST, "image_repository": IMAGE_REPOSITORY, "application": "viseca-prod"},
+    ):
+        again = _trace(settings, database, **fields)
+        assert again.result["outcome"] == "resolved", fields
+        assert _statuses(again) == FULL_CHAIN, fields
+        assert again.result["overall"]["status"] == "verified", fields
 
 
-def test_artifact_trace_reports_unknown_and_claimed_links(database, settings, upstream):
-    upstream["approvals"] = None
+def test_overall_verified_requires_every_link_needed_for_the_question(database, settings, upstream):
+    _index_chain(database, settings, runtime="unverified")
+    full = _trace(settings, database, digest=IMAGE_DIGEST)
+    assert _statuses(full)["runtime"] == "unknown"
+    assert full.result["overall"]["status"] == "unknown"
+    assert full.result["overall"]["blocking"] == [{"link": "runtime", "stage": "runtime", "status": "unknown"}]
+    # the same evidence is enough for a question that stops at the deployment
+    partial = _trace(settings, database, digest=IMAGE_DIGEST, through="deployment")
+    assert partial.result["overall"]["status"] == "verified"
+    assert partial.result["overall"]["required_stages"][-1] == "deployment"
+    assert {link["link"]: link["required"] for link in partial.result["links"]}["runtime"] is False
+
+
+def test_missing_evidence_is_unknown_never_no_or_verified(database, settings, upstream):
     with database.begin() as session:
-        index_merge_request(session, settings, 7, 12, 412)
         index_image_publication(session, settings, 12, 77)
+    response = _trace(settings, database, digest=IMAGE_DIGEST)
+    assert response.result["outcome"] == "resolved"
+    assert _statuses(response) == {
+        "jira_tickets": "unknown", "merge_request": "unknown", "merge_approval": "unknown",
+        "source_commit": "verified", "image_publication": "verified", "chart_build": "unknown",
+        "bundle": "unknown", "deployment": "unknown", "runtime": "unknown",
+    }
+    assert response.result["overall"]["status"] == "unknown"
+    assert {item["link"] for item in response.result["overall"]["blocking"]} >= {"merge_request", "bundle", "runtime"}
+    missing = _trace(settings, database, digest="sha256:" + "0" * 64)
+    assert (missing.result["outcome"], missing.result["links"], missing.result["candidates"]) == (
+        "not_found", [], [])
+    assert missing.result["overall"]["status"] == "unknown"
+    assert any("never reported as verified" in line for line in missing.limitations)
+
+
+def test_unavailable_approval_evidence_stays_unknown_not_unapproved(database, settings, upstream):
+    upstream["approvals"] = None
+    _index_chain(database, settings)
+    response = _trace(settings, database, digest=IMAGE_DIGEST)
+    approval = {link["link"]: link for link in response.result["links"]}["merge_approval"]
+    assert approval["status"] == "unknown"
+    assert approval["evidence"]["approval_status"] == "unknown"
+    assert response.result["overall"]["status"] == "unknown"
+    assert _trace(settings, database, digest=IMAGE_DIGEST, through="image").result["overall"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("scenario, link", [
+    ("runtime_mismatch", "runtime"), ("argo_revision_mismatch", "deployment"),
+    ("declared_image_differs", "deployment"), ("bundle_reference_commit", "bundle"),
+    ("merge_request_commit", "source_commit"),
+])
+def test_conflicting_evidence_is_reported_and_blocks_verification(database, settings, upstream, scenario, link):
+    options = {
+        "runtime_mismatch": {"runtime": "mismatch"}, "argo_revision_mismatch": {"config_match": "mismatch"},
+        "declared_image_differs": {"declared_images": [OTHER_IMAGE_DIGEST]},
+        "bundle_reference_commit": {"image_builds": [{"digest": IMAGE_DIGEST, "commit_sha": "a" * 40}]},
+        "merge_request_commit": {},
+    }[scenario]
+    _index_chain(database, settings, **options)
+    if scenario == "merge_request_commit":
+        with database.begin() as session:
+            session.scalar(select(TraceMergeRequest)).squash_commit_sha = "c" * 40
+    response = _trace(settings, database, digest=IMAGE_DIGEST)
+    assert _statuses(response)[link] == "conflicting"
+    assert response.result["overall"]["status"] == "conflicting"
+    assert link in {item["link"] for item in response.result["overall"]["blocking"]}
+
+
+def test_unapproved_bundle_is_claimed_and_not_verified(database, settings, upstream):
+    _index_chain(database, settings, approved=False)
+    response = _trace(settings, database, digest=IMAGE_DIGEST)
+    assert _statuses(response)["bundle"] == "claimed"
+    assert response.result["overall"]["status"] == "claimed"
+
+
+def test_ambiguous_selectors_list_candidates_instead_of_choosing(database, settings, upstream):
+    _index_chain(database, settings)
+    # a mutable tag that now names two digests
     with database.begin() as session:
-        session.add(ReleaseBundle(fingerprint=BUNDLE_FP, created_by="manager", manifest={
-            "chart": {"digest": DIGEST},
-            "environments": [{"application": "viseca-prod", "config_revision": DEPLOY_CONFIG_SHA,
-                              "images": [{"repository": "team/backend", "digest": IMAGE_DIGEST}]}],
-        }))
-    response = execute_query(settings, QueryRequest(question="trace", digest=IMAGE_DIGEST), database)
-    statuses = {link["link"]: link["status"] for link in response.result["links"]}
-    assert statuses["bundle"] == "claimed"
-    assert statuses["chart_build"] == "unknown"
-    assert statuses["deployment"] == "unknown"
-    assert statuses["runtime"] == "unknown"
-    with pytest.raises(QueryError) as missing:
-        execute_query(settings, QueryRequest(question="trace", digest="sha256:" + "0" * 64), database)
-    assert missing.value.status_code == 404
-    with pytest.raises(QueryError) as ambiguous:
-        execute_query(settings, QueryRequest(question="trace", digest=IMAGE_DIGEST, mr_iid=412), database)
-    assert ambiguous.value.status_code == 422
+        image = session.scalar(select(TraceImage))
+        session.add(TraceImage(**{
+            column.name: getattr(image, column.name) for column in TraceImage.__table__.columns
+            if column.name != "id"
+        } | {"job_id": 78, "digest": OTHER_IMAGE_DIGEST}))
+    tagged = _trace(settings, database, image_tag=TAG, image_repository=IMAGE_REPOSITORY)
+    assert tagged.result["outcome"] == "ambiguous"
+    assert {candidate["digest"] for candidate in tagged.result["candidates"]} == {IMAGE_DIGEST, OTHER_IMAGE_DIGEST}
+    assert tagged.result["links"] == [] and tagged.result["overall"]["status"] == "unknown"
+    # a digest resolves it without guessing
+    assert _trace(settings, database, digest=OTHER_IMAGE_DIGEST).result["outcome"] == "resolved"
+    # one commit with two images, one Jira ID in two merge requests
+    assert _trace(settings, database, commit_sha=SQUASH_SHA).result["outcome"] == "ambiguous"
+    with database.begin() as session:
+        mr = session.scalar(select(TraceMergeRequest))
+        session.add(TraceMergeRequest(**{
+            column.name: getattr(mr, column.name) for column in TraceMergeRequest.__table__.columns
+            if column.name != "id"
+        } | {"mr_iid": 413, "squash_commit_sha": "7" * 40, "source_commit_sha": "6" * 40}))
+        session.flush()
+        session.add(TraceMrTicket(merge_request_id=session.scalar(
+            select(TraceMergeRequest.id).where(TraceMergeRequest.mr_iid == 413)), jira_id="GVH1797", location="title"))
+    jira = _trace(settings, database, jira_id="GVH1797")
+    assert jira.result["outcome"] == "ambiguous"
+    assert {candidate["mr_iid"] for candidate in jira.result["candidates"]} == {412, 413}
+    assert _trace(settings, database, mr_iid=413).result["outcome"] == "resolved"
+
+
+def test_bundle_deployed_to_several_environments_requires_an_environment(database, settings, upstream):
+    settings.query_applications = "viseca-prod,viseca-test"
+    _index_chain(database, settings, applications=("viseca-prod", "viseca-test"))
+    response = _trace(settings, database, digest=IMAGE_DIGEST)
+    assert response.result["outcome"] == "ambiguous"
+    assert {candidate["application"] for candidate in response.result["candidates"]} == {
+        "viseca-prod", "viseca-test"}
+    assert _statuses(response)["deployment"] == "unknown" and response.result["overall"]["status"] == "unknown"
+    chosen = _trace(settings, database, digest=IMAGE_DIGEST, application="viseca-test")
+    assert chosen.result["outcome"] == "resolved"
+    assert {link["link"]: link for link in chosen.result["links"]}["deployment"]["evidence"]["application"] == "viseca-test"
+
+
+@pytest.mark.parametrize("fields, message", [
+    ({"digest": IMAGE_DIGEST, "mr_iid": 412}, "exactly one"),
+    ({"commit_sha": SQUASH_SHA, "jira_id": "GVH1797"}, "exactly one"),
+    ({"image_tag": TAG}, "repository"),
+    ({"through": "runtime", "intent": "full_traceability"}, "Specify one of"),
+    ({"jira_id": "OTHER-1", "intent": "full_traceability"}, "configured Jira"),
+])
+def test_incomplete_or_conflicting_selectors_are_rejected(database, settings, upstream, fields, message):
+    with pytest.raises(QueryError) as error:
+        _trace(settings, database, **fields)
+    assert error.value.status_code == 422 and message in error.value.message
+
+
+def test_jira_anchored_trace_is_claimed_because_tickets_cannot_be_verified(database, settings, upstream):
+    _index_chain(database, settings)
+    for jira_id in ("GVH1797", "GVH-1797", "gvh-1797"):
+        response = _trace(settings, database, jira_id=jira_id)
+        assert response.result["outcome"] == "resolved", jira_id
+        assert response.result["overall"]["status"] == "claimed", jira_id
+        assert response.result["overall"]["required_stages"][0] == "jira"
+        assert response.result["overall"]["blocking"] == [
+            {"link": "jira_tickets", "stage": "jira", "status": "claimed"}]
+
+
+def test_trace_authorizes_every_linked_record(database, settings, upstream):
+    _index_chain(database, settings)
+    for fields, status in (
+        ({"project": "team/other", "digest": IMAGE_DIGEST}, 403),
+        ({"application": "secret-app", "digest": IMAGE_DIGEST}, 403),
+        ({"image_repository": "other/backend", "digest": IMAGE_DIGEST}, 403),
+    ):
+        with pytest.raises(QueryError) as error:
+            _trace(settings, database, **fields)
+        assert error.value.status_code == status, fields
+    # an image published from another project is invisible, not merely unlinked
+    with database.begin() as session:
+        image = session.scalar(select(TraceImage))
+        session.add(TraceImage(**{
+            column.name: getattr(image, column.name) for column in TraceImage.__table__.columns
+            if column.name != "id"
+        } | {"job_id": 90, "project_path": "team/other", "digest": OTHER_IMAGE_DIGEST}))
+    assert _trace(settings, database, digest=OTHER_IMAGE_DIGEST).result["outcome"] == "not_found"
+    # an image in an unauthorized repository is invisible too
+    with database.begin() as session:
+        session.scalar(select(TraceImage).where(TraceImage.job_id == 90)).project_path = "team/chart"
+        session.scalar(select(TraceImage).where(TraceImage.job_id == 90)).image_destination = "harbor.example/other/backend"
+    assert _trace(settings, database, digest=OTHER_IMAGE_DIGEST).result["outcome"] == "not_found"
+
+
+def test_unauthorized_environments_and_foreign_bundles_never_surface(database, settings, upstream):
+    # a deployment to an environment this caller may not see
+    _index_chain(database, settings, applications=("viseca-prod", "hidden-app"))
+    response = _trace(settings, database, digest=IMAGE_DIGEST)
+    assert response.result["outcome"] == "resolved"
+    assert {link["link"]: link for link in response.result["links"]}["deployment"]["evidence"][
+        "application"] == "viseca-prod"
+    assert "hidden-app" not in json.dumps(response.model_dump(mode="json"))
+
+
+def test_bundle_with_only_unauthorized_environments_or_another_project_is_unknown(database, settings, upstream):
+    for index, options in enumerate(({"applications": ("hidden-app",)}, {"project": "team/other"})):
+        with database.begin() as session:
+            session.execute(delete(BundleApproval))
+            session.execute(delete(ReleaseBundle))
+            session.execute(delete(TraceDeployment))
+            session.execute(delete(TraceBuild))
+            session.execute(delete(TraceImage))
+            session.execute(delete(TraceMrTicket))
+            session.execute(delete(TraceMergeRequest))
+        _index_chain(database, settings, **options)
+        response = _trace(settings, database, digest=IMAGE_DIGEST)
+        statuses = _statuses(response)
+        assert (statuses["bundle"], statuses["deployment"], statuses["runtime"]) == ("unknown",) * 3, index
+        assert "hidden-app" not in json.dumps(response.model_dump(mode="json"))
+        assert response.result["overall"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("question, anchor", [
+    (f"Trace the lifecycle of commit {SQUASH_SHA} through its approved bundle to runtime", "commit_sha"),
+    (f"Is image {IMAGE_DIGEST} running in viseca-prod?", "digest"),
+    ("Show the evidence chain and approval for MR !412", "mr_iid"),
+    ("Show the full lifecycle of the change for GVH1797 until it is running", "jira_id"),
+])
+def test_natural_language_full_traceability_extracts_selectors_deterministically(
+    database, settings, upstream, monkeypatch, question, anchor
+):
+    _index_chain(database, settings)
+    use_model(monkeypatch, "full_traceability")
+    response = execute_query(settings, QueryRequest(question=question), database)
+    assert response.intent == "full_traceability"
+    assert response.result["anchor"]["field"] == anchor and response.result["outcome"] == "resolved"
+    if anchor == "digest":
+        assert response.result["filters"]["application"] == "viseca-prod"
+
+
+@pytest.mark.parametrize("question, message", [
+    ("Trace the lifecycle of the last release", "Specify a full commit SHA"),
+    ("Trace commit 3e9f462 through approval and runtime", "Short commit SHAs"),
+    (f"Trace {SQUASH_SHA} and {BUILD_SHA} through the bundle", "more than one commit SHA"),
+    ("Trace MR !412 and GVH1797 through the bundle", "exactly one"),
+])
+def test_ambiguous_natural_language_traces_are_rejected_not_guessed(
+    database, settings, upstream, monkeypatch, question, message
+):
+    _index_chain(database, settings)
+    use_model(monkeypatch, "full_traceability")
+    with pytest.raises(QueryError) as error:
+        execute_query(settings, QueryRequest(question=question), database)
+    assert error.value.status_code == 422 and message in error.value.message
+
+
+def test_model_classification_governs_routing_and_existing_intents_are_unchanged(
+    database, settings, upstream, monkeypatch
+):
+    _index_chain(database, settings)
+    ambiguous = f"Which chart package contained fix GVH1797 for commit {SQUASH_SHA}?"
+    use_model(monkeypatch, "jira_fix")
+    assert execute_query(settings, QueryRequest(question=ambiguous), database).intent == "jira_fix"
+    use_model(monkeypatch, "full_traceability")
+    with pytest.raises(QueryError) as explicit:
+        execute_query(settings, QueryRequest(question=ambiguous), database)
+    assert explicit.value.status_code == 422 and "exactly one" in explicit.value.message
+    unambiguous = f"Trace the full lifecycle of commit {SQUASH_SHA}"
+    assert execute_query(settings, QueryRequest(question=unambiguous), database).intent == "full_traceability"
+    for intent in ("unsupported", "deployed_version", "release_origin"):
+        use_model(monkeypatch, intent)
+        with pytest.raises(QueryError) as error:
+            execute_query(settings, QueryRequest(question=ambiguous, image_repository=IMAGE_REPOSITORY), database)
+        assert error.value.status_code == 422
+
+
+def test_trace_selectors_are_validated_at_the_request_boundary():
+    for field, value in (("digest", "sha256:abc"), ("commit_sha", "3e9f462"), ("mr_iid", 0),
+                         ("image_repository", "Not A Repo"), ("through", "jira"), ("intent", "deployed_version")):
+        with pytest.raises(ValidationError):
+            QueryRequest(question="trace", **{field: value})
 
 
 def test_gitlab_build_api_uses_bounded_page_and_merge_base():
