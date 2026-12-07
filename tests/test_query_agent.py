@@ -101,6 +101,60 @@ def test_model_sees_only_fixed_generic_keywords(monkeypatch):
     assert "model-token" not in captured[0].content.decode()
 
 
+SHA = "3e9f46230f7f60ffb838f7100d03220b73dffdb0"
+TRACE_QUESTION = f"Trace the lifecycle of commit {SHA} through its approved bundle to runtime in viseca-prod"
+
+
+def test_lifecycle_questions_add_only_generic_keywords_and_existing_questions_are_unchanged():
+    from app.agents.query_agent import _keywords
+    assert _keywords(TRACE_QUESTION) == [
+        "approved", "bundle", "commit", "in", "lifecycle", "of", "runtime", "the", "to", "trace"]
+    # the allowlist grew, but existing questions still produce exactly the keywords they did before
+    assert _keywords("Which chart package contained Jira fix GVH1797?") == [
+        "chart", "contained", "fix", "jira", "package", "which"]
+    assert _keywords("Which chart version is deployed in viseca-prod?") == [
+        "chart", "deployed", "in", "is", "version", "which"]
+    assert _keywords("What changed between master and release/VN1?") == ["and", "between", "changed", "what"]
+    assert _keywords("Was viseca-prod a planned release or an emergency hotfix?") == [
+        "a", "emergency", "hotfix", "planned", "release", "was"]
+
+
+def test_full_traceability_is_a_classifiable_intent_and_the_model_never_sees_selectors(monkeypatch):
+    captured = []
+    original_client = httpx.Client
+
+    def handle(request):
+        captured.append(request)
+        return httpx.Response(200, json={
+            "id": "test", "object": "chat.completion", "created": 1, "model": "test",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": '{"intent":"full_traceability"}'}}],
+        })
+
+    class MockClient(original_client):
+        def __init__(self, **kwargs):
+            super().__init__(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr("app.llm.providers.httpx.Client", MockClient)
+    from app.agents.query_agent import _model_intent
+    assert _model_intent(configured(), TRACE_QUESTION) == "full_traceability"
+    body = json.loads(captured[0].content)
+    system, user = body["messages"][0]["content"], body["messages"][1]["content"]
+    assert "full_traceability" in system and "jira_fix" in system and "If ambiguous, use unsupported" in system
+    assert json.loads(user) == {"keywords": [
+        "approved", "bundle", "commit", "in", "lifecycle", "of", "runtime", "the", "to", "trace"]}
+    assert all(value not in user for value in (SHA, "viseca-prod", "model-token"))
+    assert QueryIntentOutput(intent="full_traceability").intent == "full_traceability"
+
+
+def test_lifecycle_question_without_a_traceable_selector_or_with_write_words_is_rejected(monkeypatch):
+    model(monkeypatch, "full_traceability")
+    for question in ("Do not trace the chain", "Create a trace of the release", "update the lifecycle"):
+        with pytest.raises(QueryError) as error:
+            execute_query(configured(), QueryRequest(question=question))
+        assert error.value.status_code == 422
+
+
 @pytest.mark.parametrize("output", [
     '{"intent":"arbitrary_tool"}', '{"intent":"deployed_version","url":"https://evil.example"}',
     '{"intent":1}', "not json",
