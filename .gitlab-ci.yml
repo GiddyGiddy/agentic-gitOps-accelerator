@@ -46,6 +46,11 @@ publish_chart:
   rules:
     - if: '$CHART_PUBLISH_ENABLED == "true" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push" && $CI_DEBUG_TRACE != "true"'
     - when: never
+  needs:
+    # The version 2 provenance resolves the application image digest from
+    # Harbor, so the image publication must complete first when it exists.
+    - job: publish_image
+      optional: true
   script:
     - sh scripts/publish-chart.sh
   artifacts:

@@ -38,7 +38,7 @@ case "$1 $2" in
     test -f "$2"
     test "$3" = 'oci://harbor.giddyitsolutions.com/charts'
     if [ "${TEST_PUSH_FAIL:-}" = true ]; then exit 1; fi
-    printf '%s\\n' "${TEST_PUSH_OUTPUT:-Digest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}"
+    printf '%s\\n' "${TEST_PUSH_OUTPUT:-Digest: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc}" >&2
     ;;
   *) exit 2 ;;
 esac

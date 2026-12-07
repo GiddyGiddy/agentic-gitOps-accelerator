@@ -40,7 +40,8 @@ trap cleanup EXIT
 helm lint "$chart"
 helm package "$chart" --version "$version" --destination "$temp_dir"
 helm registry login "$host" --username "$HARBOR_USERNAME" --password-stdin < "$HARBOR_PASSWORD_FILE"
-helm push "$package" "oci://$host/$project" > "$temp_dir/push.log"
+# helm writes the push result to stderr; capture both streams.
+helm push "$package" "oci://$host/$project" > "$temp_dir/push.log" 2>&1
 digest=$(sed -n 's/^Digest: //p' "$temp_dir/push.log")
 if [ "$(grep -c '^Digest: ' "$temp_dir/push.log" || true)" -ne 1 ] \
   || ! printf '%s\n' "$digest" | grep -Eq '^sha256:[a-f0-9]{64}$'; then
