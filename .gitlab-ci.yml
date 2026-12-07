@@ -34,7 +34,9 @@ publish_chart:
     name: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
     entrypoint: [""]
   tags:
-    - harbor-publisher
+    # The retained publisher VM's runner serves both publish jobs; a separate
+    # harbor-publisher runner was never registered.
+    - harbor-image-publisher
   environment:
     name: harbor-publish
   resource_group: harbor-chart-publish
