@@ -9,6 +9,8 @@ gitlabKeyVault:
   tenantId: ""
 apiGitlabKeyVault:
   enabled: false
+apiHarborKeyVault:
+  enabled: false
 harborKeyVault:
   enabled: false
   vaultName: ""
@@ -28,6 +30,7 @@ uiKeyVault:
   serviceAccountName: gitops-console
 uiAllowedUsersSecret: ""
 querySecret: ""
+bundleGatewaySecret: ""
 mcp:
   enabled: false
   replicaCount: 1
