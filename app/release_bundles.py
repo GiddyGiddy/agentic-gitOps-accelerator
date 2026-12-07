@@ -12,7 +12,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.agents.query_agent import _deployed_version, _project_from_repo
 from app.llm.providers import validate_url
-from app.storage.models import AuditEvent, BundleApproval, ReleaseBundle, TraceBuild
+from app.storage.models import (
+    AuditEvent, BundleApproval, ReleaseBundle, TraceBuild, TraceImage, TraceMergeRequest, TraceMrTicket,
+)
 from app.supervisor.guardrails import PolicyViolation, require_approver
 from app.tools.argocd_client import ArgoCDClient
 from app.tools.gitlab_client import GitLabClient
@@ -48,6 +50,21 @@ class BundleEnvironment(EnvironmentProvenance):
     config_project_id: int = Field(gt=0)
 
 
+class ImageBuildReference(BaseModel):
+    """Index-backed link from a bundled image digest to its verified publication evidence."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    repository: str = Field(min_length=3, max_length=512)
+    digest: str = Field(min_length=71, max_length=71)
+    gitlab_job_id: int = Field(gt=0)
+    commit_sha: str = Field(min_length=40, max_length=64)
+    github_repository: str = Field(min_length=3, max_length=300)
+    github_run_id: int = Field(gt=0)
+    github_run_attempt: int = Field(gt=0)
+    merge_request_iid: int | None
+    jira_ids: list[str] = Field(default_factory=list, max_length=50)
+
+
 class BundleManifest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     schema_version: Literal[1]
@@ -63,6 +80,7 @@ class BundleManifest(BaseModel):
     harbor_url: str
     chart: ChartProvenance
     environments: list[BundleEnvironment] = Field(min_length=1, max_length=20)
+    image_builds: list[ImageBuildReference] = Field(default_factory=list, max_length=100)
 
 
 class ApprovalView(BaseModel):
@@ -183,6 +201,65 @@ def _scope(settings: Settings, manifest: BundleManifest) -> None:
         raise BundleError(422, "Bundle exceeds the image limit")
 
 
+def _image_build_references(factory: sessionmaker[Session], settings: Settings,
+                            provenance: BuildProvenance) -> list[ImageBuildReference]:
+    harbor_host = urlsplit(settings.harbor_url).hostname or ""
+    source = settings.gitlab_url.rstrip("/")
+    references: list[ImageBuildReference] = []
+    seen: set[tuple[str, str]] = set()
+    with factory() as session:
+        for env in provenance.environments or []:
+            for image in env.images:
+                key = (image.repository, image.digest)
+                if key in seen:
+                    continue
+                seen.add(key)
+                record = session.scalar(select(TraceImage).where(
+                    TraceImage.source == source, TraceImage.digest == image.digest,
+                    TraceImage.image_destination == f"{harbor_host}/{image.repository}",
+                ))
+                if record is None:
+                    continue
+                mr_iid: int | None = None
+                jira_ids: list[str] = []
+                if record.merge_request_id is not None:
+                    mr = session.get(TraceMergeRequest, record.merge_request_id)
+                    if mr is not None:
+                        mr_iid = mr.mr_iid
+                        jira_ids = sorted(set(session.scalars(select(TraceMrTicket.jira_id).where(
+                            TraceMrTicket.merge_request_id == mr.id,
+                        )).all()))[:50]
+                references.append(ImageBuildReference(
+                    repository=image.repository, digest=image.digest, gitlab_job_id=record.job_id,
+                    commit_sha=record.commit_sha, github_repository=record.github_repository,
+                    github_run_id=record.github_run_id, github_run_attempt=record.github_run_attempt,
+                    merge_request_iid=mr_iid, jira_ids=jira_ids,
+                ))
+    return references
+
+
+def _revalidate_references(factory: sessionmaker[Session], settings: Settings, manifest: BundleManifest) -> None:
+    """Approved evidence must still be indexed; MR links and tickets may grow, identity may not change."""
+    if not manifest.image_builds:
+        return
+    harbor_host = urlsplit(settings.harbor_url).hostname or ""
+    source = settings.gitlab_url.rstrip("/")
+    with factory() as session:
+        for ref in manifest.image_builds:
+            record = session.scalar(select(TraceImage).where(
+                TraceImage.source == source, TraceImage.digest == ref.digest,
+                TraceImage.image_destination == f"{harbor_host}/{ref.repository}",
+            ))
+            if (
+                record is None or record.job_id != ref.gitlab_job_id
+                or record.commit_sha != ref.commit_sha
+                or record.github_repository != ref.github_repository
+                or record.github_run_id != ref.github_run_id
+                or record.github_run_attempt != ref.github_run_attempt
+            ):
+                raise BundleError(409, "A bundled image's verified publication evidence is no longer indexed")
+
+
 def _canonical(manifest: BundleManifest) -> bytes:
     return json.dumps(manifest.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -244,6 +321,7 @@ def create_bundle(factory: sessionmaker[Session], settings: Settings, request: B
             chart=chart, environments=[
                 BundleEnvironment(**env.model_dump(), config_project_id=1) for env in provenance.environments
             ],
+            image_builds=_image_build_references(factory, settings, provenance),
         )
         _scope(settings, manifest)
         checked_commits: set[tuple[str, str]] = set()
@@ -373,6 +451,7 @@ def approve_bundle(factory: sessionmaker[Session], settings: Settings, fingerpri
             raise BundleError(409, "Bundle already has a different approval")
         return existing
     _revalidate_for_approval(settings, existing.manifest)
+    _revalidate_references(factory, settings, existing.manifest)
     try:
         with factory.begin() as session:
             record = session.scalar(
