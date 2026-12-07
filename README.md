@@ -20,18 +20,21 @@ controls against your own systems before relying on them.
 ![Solution architecture for the GitOps agent control plane](./docs/solution-architecture.svg)
 
 The control plane wraps existing GitLab CI, Harbor and Argo CD processes; it
-does not replace them or write directly to workload clusters.
+does not replace them or write directly to workload clusters. 
 
 | Component | Responsibility and boundary |
 | --- | --- |
 | API, poller and event worker | The API authenticates and persists incoming webhooks; the optional poller observes GitLab and enqueues events directly. The worker processes the inbox, records audit results and checkpoints outcomes with LangGraph. Use polling or GitLab webhooks, not both. |
-| Routing agent | The event worker calls routing checks for MR events; findings are advisory, not GitLab merge gates. |
-| Reconciliation agent | The event worker compares deployment CSV observations with Argo CD application state. |
+| Routing agent | The event worker calls routing checks for MR events; findings are advisory, not GitLab merge gates. An incomplete GitLab diff skips routing for that MR (`routing_incomplete`) but does not stop traceability indexing. |
+| Reconciliation agent | The event worker compares deployment CSV observations with Argo CD application state and, for deployment evidence, records separate bundle, revision and runtime-image claims. |
 | Preflight agent | A separate Helm-rendering CLI for an independently isolated CI runner; not wired into the supervisor. |
 | Promotion agent | A policy helper, not an automated rollout and not wired into the supervisor. |
-| Query agent and traceability | The opt-in query endpoint combines available index, GitLab and Argo CD evidence; the index verifies Harbor references at ingestion. **Azure OpenAI is required for queries**: the API sends only filtered generic keywords for intent classification, not the raw question or repository data. |
-| Bundles and rollback | Optional approved bundles support drift comparison. Rollback requires a separately authorized approval and enabled writes, and stages only a draft GitLab MR; it does not merge or deploy. |
-| Storage and integrations | PostgreSQL holds the inbox, ledger and checkpoints. Direct clients are the default; optional MCP servers expose read-only tools. Key Vault CSI supplies worker and poller secrets, while API credentials must be provisioned separately. |
+| Traceability indexer | Verifies and stores merged MRs with approval evidence, image publications (GitHub evidence copied to Harbor by digest), chart builds, approved bundles and deployment evidence. Every fact is corroborated against another system at indexing time; this is not a signed attestation. |
+| Query agent | The opt-in query endpoint answers from the index, GitLab and Argo CD. `full_traceability` joins Jira reference, MR and approval, commit, image digest, approved bundle, deployment and runtime observation deterministically and labels each link verified, claimed, unknown or conflicting. **Azure OpenAI is required for natural-language routing**: the API sends only filtered generic keywords for intent classification, never the raw question, selectors or repository data. |
+| Console | Entra-authenticated chat, bundle, rollback and approval views. Approver identity is the verified Entra actor, never a client field. |
+| Bundles and rollback | Optional approved bundles (chart and digest, environment configuration revision, image digests, verified image-build and MR references) support drift comparison. Rollback requires a separately authorized approval and enabled writes, and stages only a draft GitLab MR; it does not merge or deploy. |
+| Runtime canary | An opt-in chart mode that runs one idle pod from the approved image digest under a read-only Argo CD application, so the runtime link has a real workload to observe. It is not the control plane. |
+| Storage and integrations | PostgreSQL holds the inbox, ledger, checkpoints and the traceability tables. Direct clients are the default; optional MCP servers expose read-only tools. Key Vault CSI supplies worker, poller and API secrets. |
 
 ## Current Application Capabilities
 
@@ -54,18 +57,24 @@ does not replace them or write directly to workload clusters.
    checkpoints outcomes with LangGraph. Failures are recorded for operator
    investigation and retry. When enabled, model advisories explain predefined
    finding categories; deterministic code, not the model, decides the result.
-5. **Connect evidence.** Optional traceability indexes validated CI manifests,
-   GitLab commits and Harbor chart digests, and can record deployment
-   observations. Merged merge requests from the configured authorized project
-   are indexed with the project identity, MR IID, source, merge and squash
-   commit SHAs (a squashed result commit differs from the MR's own commits),
-   merge time, ticket references with the location they were found in, and
-   available approval evidence; when historical approval evidence is
-   unavailable the index records `unknown` rather than assuming approval. A
-   ticket ID found in merge request text is a reference only: verifying the
-   ticket itself requires a Jira integration, which this control plane does not
-   have. Coverage depends on configuration and available artifacts:
-   this is not a complete or independently verified deployment history.
+5. **Connect evidence.** Optional traceability builds an end-to-end chain:
+   Jira reference, merged merge request and approval, source commit, image
+   digest, approved bundle, deployment and runtime observation. Each link is
+   verified against another system at indexing time: GitLab for jobs, MRs and
+   approvals, Git for commit ancestry, GitHub run evidence and Harbor for image
+   and chart digests, the stored approval for bundles, and Argo CD for the
+   deployed revision and pod image digests. Merged merge requests from the
+   configured authorized project are indexed with the project identity, MR IID,
+   source, merge and squash commit SHAs (a squashed result commit differs from
+   the MR's own commits), merge time, ticket references with the location they
+   were found in, and available approval evidence; when historical approval
+   evidence is unavailable the index records `unknown` rather than assuming
+   approval. A ticket ID found in merge request text is a reference only:
+   verifying the ticket itself requires a Jira integration, which this control
+   plane does not have. A deployment claim, "Argo CD observed it" and "the image
+   was running" are three separate claims. Coverage depends on configuration and
+   available artifacts: this is not a complete or independently verified
+   deployment history.
 6. **Investigate and act.** An authorized user can ask read-only questions in
    the console or API, inspect evidence and limitations, and, when configured,
    review bundles or propose a rollback. A rollback requires its own approval

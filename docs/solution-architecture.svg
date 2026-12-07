@@ -1,241 +1,272 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1740" height="1160" viewBox="0 0 1740 1160" role="img" aria-labelledby="title description">
-  <title id="title">GitOps agent control plane - solution architecture</title>
-  <desc id="description">An Azure Kubernetes Service control plane with an API, event worker, optional GitLab poller and MCP, PostgreSQL, and external GitLab, Argo CD and Harbor integrations. The gateway, webhook route, CI integration and deployment of new features require separate configuration.</desc>
-  <defs>
-    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
-      <path d="M0 0 L8 4 L0 8 Z" fill="#466a8a"/>
-    </marker>
-    <marker id="arrowOptional" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth">
-      <path d="M0 0 L8 4 L0 8 Z" fill="#b27c26"/>
-    </marker>
-    <symbol id="person" viewBox="0 0 48 48">
-      <circle cx="24" cy="15" r="8" fill="#d9edfb" stroke="#1769a8" stroke-width="2"/>
-      <path d="M8 41c1-10 7-16 16-16s15 6 16 16z" fill="#d9edfb" stroke="#1769a8" stroke-width="2"/>
-    </symbol>
-    <symbol id="service" viewBox="0 0 48 48">
-      <rect x="5" y="7" width="38" height="34" rx="5" fill="#e0f0fb" stroke="#1769a8" stroke-width="2"/>
-      <path d="M5 17h38M12 12h2m4 0h2m4 0h2M13 25l-4 4 4 4m22-8 4 4-4 4M27 23l-5 12" fill="none" stroke="#1769a8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-    </symbol>
-    <symbol id="database" viewBox="0 0 48 48">
-      <path d="M7 11v26c0 4 7.6 7 17 7s17-3 17-7V11" fill="#d9edfb" stroke="#1769a8" stroke-width="2"/>
-      <ellipse cx="24" cy="11" rx="17" ry="7" fill="#edf8ff" stroke="#1769a8" stroke-width="2"/>
-      <path d="M7 24c0 4 7.6 7 17 7s17-3 17-7M7 31c0 4 7.6 7 17 7s17-3 17-7" fill="none" stroke="#1769a8" stroke-width="2"/>
-    </symbol>
-    <symbol id="registry" viewBox="0 0 48 48">
-      <path d="M5 15 24 6l19 9-19 9zM5 15v20l19 9 19-9V15M24 24v20" fill="#e0f0fb" stroke="#1769a8" stroke-width="2" stroke-linejoin="round"/>
-      <path d="m15 10 19 9M15 30l-5-2" fill="none" stroke="#1769a8" stroke-width="2"/>
-    </symbol>
-    <symbol id="shield" viewBox="0 0 48 48">
-      <path d="M24 4 40 10v12c0 11-7 18-16 22C15 40 8 33 8 22V10z" fill="#fff3df" stroke="#a06c18" stroke-width="2"/>
-      <rect x="17" y="21" width="14" height="11" rx="2" fill="none" stroke="#a06c18" stroke-width="2"/>
-      <path d="M20 21v-3a4 4 0 0 1 8 0v3" fill="none" stroke="#a06c18" stroke-width="2"/>
-    </symbol>
-    <symbol id="cluster" viewBox="0 0 48 48">
-      <path d="M24 4 41 14v20L24 44 7 34V14z" fill="#e0f0fb" stroke="#1769a8" stroke-width="2"/>
-      <circle cx="24" cy="24" r="5" fill="#fff" stroke="#1769a8" stroke-width="2"/>
-      <path d="M24 9v9m0 12v9M11 17l8 5m10 4 8 5m0-14-8 5m-10 4-8 5" fill="none" stroke="#1769a8" stroke-width="2"/>
-    </symbol>
-    <symbol id="model" viewBox="0 0 48 48">
-      <circle cx="24" cy="24" r="18" fill="#e6f4f3" stroke="#168378" stroke-width="2"/>
-      <circle cx="16" cy="18" r="3" fill="#168378"/><circle cx="31" cy="15" r="3" fill="#168378"/>
-      <circle cx="33" cy="30" r="3" fill="#168378"/><circle cx="18" cy="33" r="3" fill="#168378"/>
-      <path d="m18 19 10-3m4 2 1 9m-3 5-9 1m-4-3-1-9m4 0 10 8" stroke="#168378" stroke-width="2"/>
-    </symbol>
-    <style>
-      .title { font: 700 31px 'Segoe UI', Arial, sans-serif; fill: #102c47; }
-      .subtitle { font: 16px 'Segoe UI', Arial, sans-serif; fill: #486277; }
-      .section { font: 700 18px 'Segoe UI', Arial, sans-serif; fill: #164b78; }
-      .sectionAlt { font: 700 18px 'Segoe UI', Arial, sans-serif; fill: #6b521e; }
-      .label { font: 700 17px 'Segoe UI', Arial, sans-serif; fill: #153a59; }
-      .small { font: 14px 'Segoe UI', Arial, sans-serif; fill: #415e73; }
-      .tiny { font: 12px 'Segoe UI', Arial, sans-serif; fill: #536e80; }
-      .badge { font: 700 11px 'Segoe UI', Arial, sans-serif; fill: #986016; letter-spacing: .4px; }
-      .line { fill: none; stroke: #466a8a; stroke-width: 2; marker-end: url(#arrow); }
-      .optionalLine { fill: none; stroke: #b27c26; stroke-width: 2; stroke-dasharray: 6 5; marker-end: url(#arrowOptional); }
-      .boundary { fill: #f3f8fd; stroke: #88b8dc; stroke-width: 2; }
-      .card { fill: #fff; stroke: #a9c5d9; stroke-width: 1.5; }
-      .optionalCard { fill: #fffdf7; stroke: #c9a469; stroke-width: 1.5; stroke-dasharray: 6 4; }
-      .external { fill: #f8fafc; stroke: #bdcbd6; stroke-width: 1.5; }
-    </style>
-  </defs>
-
-  <rect width="1740" height="1160" fill="#fff"/>
-  <text x="40" y="48" class="title">GitOps Agent Control Plane</text>
-  <text x="40" y="76" class="subtitle">Solution architecture - current implementation and separately configured integrations</text>
-  <path d="M40 95H1700" stroke="#d8e6f0" stroke-width="2"/>
-
-  <rect x="30" y="120" width="280" height="765" rx="14" fill="#f8fafc" stroke="#d6e0e8"/>
-  <text x="50" y="152" class="section">People and delivery</text>
-  <rect x="50" y="180" width="240" height="102" rx="10" class="card"/>
-  <use href="#person" x="65" y="200" width="43" height="43"/>
-  <text x="120" y="211" class="label">Release operator</text>
-  <text x="120" y="234" class="small">Queries and review</text>
-  <text x="120" y="255" class="small">Explicit approval</text>
-
-  <rect x="50" y="332" width="240" height="125" rx="10" class="optionalCard"/>
-  <use href="#shield" x="65" y="352" width="43" height="43"/>
-  <text x="120" y="364" class="label">Identity gateway</text>
-  <text x="120" y="386" class="small">Trusted user identity</text>
-  <text x="120" y="406" class="small">Separate shared secrets</text>
-  <text x="120" y="432" class="badge">NOT IMPLEMENTED</text>
-
-  <rect x="50" y="573" width="240" height="126" rx="10" class="optionalCard"/>
-  <use href="#service" x="65" y="593" width="43" height="43"/>
-  <text x="120" y="605" class="label">Preflight agent</text>
-  <text x="120" y="627" class="small">Helm render per tenant</text>
-  <text x="120" y="648" class="small">ConfigMap key checks</text>
-  <text x="120" y="674" class="badge">MANUAL CI INTEGRATION</text>
-  <text x="52" y="756" class="small">Webhook ingress needs a</text>
-  <text x="52" y="778" class="small">private HTTPS route. Staging</text>
-  <text x="52" y="800" class="small">uses polling, not webhooks.</text>
-  <path d="M170 282V322" class="optionalLine"/>
-  <path d="M290 393H323V253H360" class="optionalLine"/>
-  <path d="M290 229H360" class="line"/>
-
-  <rect x="340" y="120" width="1010" height="765" rx="14" class="boundary"/>
-  <use href="#cluster" x="360" y="136" width="42" height="42"/>
-  <text x="414" y="157" class="section">Azure Kubernetes Service - agent control plane</text>
-  <text x="414" y="178" class="tiny">Helm deployments - no direct Kubernetes API permissions</text>
-
-  <rect x="370" y="207" width="280" height="92" rx="10" class="card"/>
-  <use href="#service" x="385" y="226" width="42" height="42"/>
-  <text x="439" y="237" class="label">FastAPI service</text>
-  <text x="439" y="258" class="small">Webhooks and API routes</text>
-  <text x="439" y="278" class="small">Authentication and policy</text>
-
-  <rect x="700" y="207" width="280" height="92" rx="10" class="card"/>
-  <use href="#service" x="715" y="226" width="42" height="42"/>
-  <text x="769" y="237" class="label">Event worker</text>
-  <text x="769" y="258" class="small">Inbox processing</text>
-  <text x="769" y="278" class="small">LangGraph checkpoints</text>
-
-  <rect x="1030" y="207" width="280" height="92" rx="10" class="optionalCard"/>
-  <use href="#service" x="1045" y="226" width="42" height="42"/>
-  <text x="1099" y="237" class="label">GitLab poller</text>
-  <text x="1099" y="258" class="small">MRs, tags and job snapshots</text>
-  <text x="1099" y="278" class="badge">OPTIONAL</text>
-
-  <rect x="370" y="340" width="280" height="92" rx="10" class="optionalCard"/>
-  <use href="#model" x="385" y="359" width="42" height="42"/>
-  <text x="439" y="369" class="label">Query agent</text>
-  <text x="439" y="390" class="small">Version, diffs and traceability</text>
-  <text x="439" y="410" class="badge">OPT-IN - LOCAL CODE</text>
-
-  <rect x="370" y="485" width="280" height="106" rx="10" class="optionalCard"/>
-  <use href="#shield" x="385" y="508" width="42" height="42"/>
-  <text x="439" y="513" class="label">Bundles and rollback</text>
-  <text x="439" y="535" class="small">Bundle approval and drift</text>
-  <text x="439" y="556" class="small">Approved draft rollback MR</text>
-  <text x="439" y="577" class="badge">OPT-IN - LOCAL CODE</text>
-
-  <rect x="700" y="340" width="280" height="92" rx="10" class="card"/>
-  <use href="#service" x="715" y="359" width="42" height="42"/>
-  <text x="769" y="369" class="label">Routing agent</text>
-  <text x="769" y="390" class="small">Checks MR routing rules</text>
-  <text x="769" y="411" class="small">Advisories when enabled</text>
-
-  <rect x="700" y="485" width="280" height="106" rx="10" class="card"/>
-  <use href="#service" x="715" y="508" width="42" height="42"/>
-  <text x="769" y="514" class="label">Reconciliation agent</text>
-  <text x="769" y="535" class="small">CSV and Argo CD comparison</text>
-  <text x="769" y="556" class="small">Application health summary</text>
-  <text x="769" y="577" class="tiny">Triggered by the event worker</text>
-
-  <rect x="1030" y="340" width="280" height="92" rx="10" class="optionalCard"/>
-  <use href="#service" x="1045" y="359" width="42" height="42"/>
-  <text x="1099" y="369" class="label">MCP read servers</text>
-  <text x="1099" y="390" class="small">GitLab and Argo CD reads</text>
-  <text x="1099" y="410" class="badge">OPTIONAL</text>
-
-  <rect x="1030" y="485" width="280" height="80" rx="10" class="card"/>
-  <use href="#service" x="1045" y="504" width="42" height="42"/>
-  <text x="1099" y="514" class="label">Traceability index</text>
-  <text x="1099" y="535" class="small">CI provenance and Git history</text>
-  <text x="1099" y="553" class="badge">OPT-IN - LOCAL CODE</text>
-
-  <rect x="1030" y="590" width="280" height="88" rx="10" class="optionalCard"/>
-  <use href="#service" x="1045" y="609" width="42" height="42"/>
-  <text x="1099" y="619" class="label">Promotion agent</text>
-  <text x="1099" y="640" class="small">Wave policy helper only</text>
-  <text x="1099" y="659" class="badge">NOT WIRED TO WORKFLOW</text>
-
-  <rect x="540" y="690" width="560" height="105" rx="10" class="card"/>
-  <use href="#database" x="560" y="715" width="46" height="46"/>
-  <text x="620" y="722" class="label">PostgreSQL</text>
-  <text x="620" y="744" class="small">Inbox, audit ledger, checkpoints, traceability, bundles and rollback plans</text>
-  <text x="620" y="766" class="tiny">Staging uses an in-cluster, test-only PostgreSQL instance</text>
-
-  <path d="M510 299V329" class="line"/>
-  <path d="M650 254H674V538H661" class="line"/>
-  <path d="M840 299V329" class="line"/>
-  <path d="M980 254H1005V538H991" class="line"/>
-  <path d="M370 280H360V660H590V680" class="line"/>
-  <path d="M510 591V742H530" class="line"/>
-  <path d="M840 591V680" class="line"/>
-  <path d="M1310 254H1327V742H1110" class="line"/>
-  <path d="M980 386H1020" class="optionalLine"/>
-  <text x="1067" y="456" class="tiny">Optional worker read path</text>
-  <path d="M370 385H345V910H975V937" class="line"/>
-  <text x="515" y="903" class="tiny">Filtered query keywords to model; validated intent returned</text>
-
-  <rect x="1380" y="120" width="330" height="765" rx="14" fill="#f8fafc" stroke="#d6e0e8"/>
-  <text x="1400" y="152" class="section">External GitOps systems</text>
-  <rect x="1400" y="190" width="290" height="115" rx="10" class="external"/>
-  <use href="#registry" x="1416" y="211" width="44" height="44"/>
-  <text x="1470" y="220" class="label">GitLab</text>
-  <text x="1470" y="241" class="small">Repos, MRs, jobs and artifacts</text>
-  <text x="1470" y="262" class="small">Rollback writes require flags</text>
-  <text x="1470" y="283" class="tiny">Existing CI is not replaced</text>
-
-  <rect x="1400" y="349" width="290" height="105" rx="10" class="external"/>
-  <g id="official-harbor-icon"><a href="https://goharbor.io/"><image x="1416" y="370" width="44" height="44" preserveAspectRatio="xMidYMid meet" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHJvbGU9ImltZyIgeG1sbnM6eGxpbms9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkveGxpbmsiIHZpZXdCb3g9IjEuMDUgLTEuOTUgMzU5LjQxIDM2MS42NiI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJsaW5lYXItZ3JhZGllbnQiIHgxPSIyNjQuNzkiIHgyPSIyNjcuMjciIHkxPSI5NTIuMzkiIHkyPSI5NTIuMzkiIGdyYWRpZW50VHJhbnNmb3JtPSJtYXRyaXgoMzAuNDMgMCAwIC0zMC40MyAtNzk1NS4yMiAyOTI4NS43NSkiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM2MGI5MzIiLz48c3RvcCBvZmZzZXQ9Ii4yOCIgc3RvcC1jb2xvcj0iIzYwYjkzMiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzM2N2MzNCIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJsaW5lYXItZ3JhZGllbnQtMiIgeDE9IjI2My43NyIgeDI9IjI2Ni4yNiIgeTE9Ijk1NS42NSIgeTI9Ijk1NS42NSIgZ3JhZGllbnRUcmFuc2Zvcm09Im1hdHJpeCgyNy4yMSAwIDAgLTI3LjIxIC03MDczLjg1IDI2MTY5LjQxKSIgeGxpbms6aHJlZj0iI2xpbmVhci1ncmFkaWVudCIvPjxsaW5lYXJHcmFkaWVudCBpZD0ibGluZWFyLWdyYWRpZW50LTMiIHgxPSIyNjMuMjgiIHgyPSIyNjUuNzYiIHkxPSI5NTMuNzQiIHkyPSI5NTMuNzQiIGdyYWRpZW50VHJhbnNmb3JtPSJtYXRyaXgoMjUuNzUgMCAwIC0yNS43NSAtNjY3MS4xMyAyNDgxMi4yMykiIHhsaW5rOmhyZWY9IiNsaW5lYXItZ3JhZGllbnQiLz48bGluZWFyR3JhZGllbnQgaWQ9ImxpbmVhci1ncmFkaWVudC00IiB4MT0iMjYzLjc3IiB4Mj0iMjY2LjI1IiB5MT0iOTUzLjIiIHkyPSI5NTMuMiIgZ3JhZGllbnRUcmFuc2Zvcm09Im1hdHJpeCgyNy4xIDAgMCAtMjcuMSAtNzA0MC45IDI2MTAyLjQ5KSIgeGxpbms6aHJlZj0iI2xpbmVhci1ncmFkaWVudCIvPjxsaW5lYXJHcmFkaWVudCBpZD0ibGluZWFyLWdyYWRpZW50LTUiIHgxPSIyNjIuNzMiIHgyPSIyNjUuMjEiIHkxPSI5NTQuMzQiIHkyPSI5NTQuMzQiIGdyYWRpZW50VHJhbnNmb3JtPSJtYXRyaXgoMjQuNCAwIDAgLTI0LjQgLTYzMDEuMzYgMjM1MjEuOTcpIiB4bGluazpocmVmPSIjbGluZWFyLWdyYWRpZW50Ii8+PGxpbmVhckdyYWRpZW50IGlkPSJsaW5lYXItZ3JhZGllbnQtNiIgeDE9IjI3Mi4xNCIgeDI9IjI3NC42MiIgeTE9Ijk1NS4xNSIgeTI9Ijk1NS4xNSIgZ3JhZGllbnRUcmFuc2Zvcm09InNjYWxlKDY2LjA5IC02Ni4wOSkgcm90YXRlKDM2LjUyIDE1ODguMTUzIDY4LjE0OCkiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM0NTk2ZDgiLz48c3RvcCBvZmZzZXQ9Ii4yIiBzdG9wLWNvbG9yPSIjNDU5NmQ4Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZmZmIi8+PC9saW5lYXJHcmFkaWVudD48bGluZWFyR3JhZGllbnQgaWQ9ImxpbmVhci1ncmFkaWVudC03IiB4MT0iMjcwLjY1IiB4Mj0iMjczLjEzIiB5MT0iOTUyLjM4IiB5Mj0iOTUyLjM4IiBncmFkaWVudFRyYW5zZm9ybT0ic2NhbGUoNzcuOCAtNzcuOCkgcm90YXRlKC0xMS41NCAtNDU4Ny4yMDkgMTgwMy4zMjMpIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjNDE5NGQ3Ii8+PHN0b3Agb2Zmc2V0PSIuMiIgc3RvcC1jb2xvcj0iIzQxOTRkNyIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZiIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJsaW5lYXItZ3JhZGllbnQtOCIgeDE9IjI3MC45NyIgeDI9IjI3My40NSIgeTE9Ijk1My43NSIgeTI9Ijk1My43NSIgZ3JhZGllbnRUcmFuc2Zvcm09InNjYWxlKDcxLjM1IC03MS4zNSkgcm90YXRlKDEwLjIzIDU0NzcuMzcgLTEwMjQuNjAyKSIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzQxOTRkNyIvPjxzdG9wIG9mZnNldD0iLjMzIiBzdG9wLWNvbG9yPSIjNDQ5NmQ4Ii8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjZmZmIi8+PC9saW5lYXJHcmFkaWVudD48Y2xpcFBhdGggaWQ9ImNsaXAtcGF0aCI+PHBhdGggZD0iTTE3NC40IDMwMi41MmwtNjguNjUtMzAuMjYtMy44MyA0My4yMSA3NS41IDIzLjk4LTMuMDItMzYuOTN6IiBjbGFzcz0iY2xzLTEiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iY2xpcC1wYXRoLTIiPjxwYXRoIGQ9Ik0xMTkuMTkgMTM1LjM4aDM4LjU1djMyLjg5aC05LjE1di0xNGExMC4xMyAxMC4xMyAwIDEgMC0yMC4yNiAwdjE0aC05LjE1em0tNy43IDcybDU3LjIgMjUuMjEtMy45NC00OC4yNGg3LjQ5di0xNi4wOGgtNS41NXYtMzIuODloNS41NXYtOS40NWwtMzAuODYtMzAuMTl2LTIuMTJhMi45MSAyLjkxIDAgMCAwLTUuODIgMHYyLjEybC0zMC44NiAzMC4xOXY5LjQ1aDUuNTZ2MzIuODloLTUuNTZ2MTYuMTJoOC44MnoiIGNsYXNzPSJjbHMtMSIvPjwvY2xpcFBhdGg+PGNsaXBQYXRoIGlkPSJjbGlwLXBhdGgtMyI+PHBhdGggZD0iTTEwOC4xNCAyNDUuMjhsNjMuODggMjguMTYtLjk2LTExLjczLTYxLjk2LTI3LjMtLjk2IDEwLjg3eiIgY2xhc3M9ImNscy0xIi8+PC9jbGlwUGF0aD48Y2xpcFBhdGggaWQ9ImNsaXAtcGF0aC00Ij48cGF0aCBkPSJNMTA2LjQ2IDI2NC4yMWw2Ny4yMyAyOS42My0uOTYtMTEuNzItNjUuMzEtMjguNzgtLjk2IDEwLjg3eiIgY2xhc3M9ImNscy0xIi8+PC9jbGlwUGF0aD48Y2xpcFBhdGggaWQ9ImNsaXAtcGF0aC01Ij48cGF0aCBkPSJNMTEwLjc3IDIxNS40OGwtLjk2IDEwLjg3IDYwLjU0IDI2LjY4LS45NS0xMS43Mi01OC42My0yNS44M3oiIGNsYXNzPSJjbHMtMSIvPjwvY2xpcFBhdGg+PGNsaXBQYXRoIGlkPSJjbGlwLXBhdGgtNiI+PHBhdGggZD0iTTMxMy4xMyA2Ny41OWExNzUuMzEgMTc1LjMxIDAgMCAwLTI5Ljc1LTI4LjEzYy0xLjU3LTEuMTctMy4xOC0yLjMtNC43OS0zLjQyTDI1NiA1OS41bC04Mi4zNCA4NS42MyAxMTMuNDEtNTguNjggMjkuMDctMTVjLTEuMDEtMS4zMS0xLjk4LTIuNjItMy4wMS0zLjg2eiIgY2xhc3M9ImNscy0xIi8+PC9jbGlwUGF0aD48Y2xpcFBhdGggaWQ9ImNsaXAtcGF0aC03Ij48cGF0aCBkPSJNMzUzLjU5IDE3Ny42MWMwLTItLjE0LTQtLjIyLTUuOTNsLTMyLjIxLTIuMzEtMTQ3LjQ3LTEwLjU4TDMxOC4zNiAyMDlsMzAuNDEgMTAuNTVjLjA5LS4zNi4xOS0uNzEuMjgtMS4wOGExNzMuNjUgMTczLjY1IDAgMCAwIDQuNTctMzkuNDd2LTEuMzd6IiBjbGFzcz0iY2xzLTEiLz48L2NsaXBQYXRoPjxjbGlwUGF0aCBpZD0iY2xpcC1wYXRoLTgiPjxwYXRoIGQ9Ik0zNDguODQgMTM4LjYxYTE3Mi41NSAxNzIuNTUgMCAwIDAtMTMuODQtMzcuN2wtMzAuOTQgOS45NEwxNzUuOTIgMTUybDE0Mi00LjgzIDMyLjUtMS4xMWMtLjUtMi40OC0uOTktNC45OC0xLjU4LTcuNDV6IiBjbGFzcz0iY2xzLTEiLz48L2NsaXBQYXRoPjxzdHlsZT4uY2xzLTF7ZmlsbDpub25lfS5jbHMtMTN7ZmlsbDojNjk2NTY2fTwvc3R5bGU+PC9kZWZzPjxnIGlkPSJnMTIiPjxwYXRoIGlkPSJwYXRoMTQiIGZpbGw9IiNmZmYiIGQ9Ik0zMC44OSAxNzlhMTQ4Ljg3IDE0OC44NyAwIDEgMSAxNDguODcgMTQ4Ljg1QTE0OC44NyAxNDguODcgMCAwIDEgMzAuODkgMTc5Ii8+PGcgaWQ9ImczMCIgY2xpcC1wYXRoPSJ1cmwoI2NsaXAtcGF0aCkiPjxnIGlkPSJnMzIiPjxwYXRoIGlkPSJwYXRoNDYiIGZpbGw9InVybCgjbGluZWFyLWdyYWRpZW50KSIgZD0iTTE3NC40IDMwMi41MmwtNjguNjUtMzAuMjUtMy44MiA0My4yIDc1LjUgMjQtMy0zNi45MyIvPjwvZz48L2c+PGcgaWQ9Imc0OCIgY2xpcC1wYXRoPSJ1cmwoI2NsaXAtcGF0aC0yKSI+PGcgaWQ9Imc1MCI+PHBhdGggaWQ9InBhdGg2NCIgZmlsbD0idXJsKCNsaW5lYXItZ3JhZGllbnQtMikiIGQ9Ik0xMTkuMTkgMTM1LjM4aDM4LjU1djMyLjg5aC05LjE1di0xNGExMC4xMyAxMC4xMyAwIDEgMC0yMC4yNiAwdjE0aC05LjE1em0tNy43IDcybDU3LjIgMjUuMjEtMy45NC00OC4yNGg3LjQ5di0xNi4wOGgtNS41NXYtMzIuODloNS41NXYtOS40NWwtMzAuODYtMzAuMTl2LTIuMTJhMi45MSAyLjkxIDAgMCAwLTUuODIgMHYyLjEybC0zMC44NiAzMC4xOXY5LjQ1aDUuNTZ2MzIuODloLTUuNTZ2MTYuMTJoOC44MmwtMiAyMyIvPjwvZz48L2c+PGcgaWQ9Imc2NiIgY2xpcC1wYXRoPSJ1cmwoI2NsaXAtcGF0aC0zKSI+PGcgaWQ9Imc2OCI+PHBhdGggaWQ9InBhdGg4MiIgZmlsbD0idXJsKCNsaW5lYXItZ3JhZGllbnQtMykiIGQ9Ik0xMDguMTMgMjQ1LjI4TDE3MiAyNzMuNDRsLTEtMTEuNzItNjItMjcuMzEtMSAxMC44NyIvPjwvZz48L2c+PGcgaWQ9Imc4NCIgY2xpcC1wYXRoPSJ1cmwoI2NsaXAtcGF0aC00KSI+PGcgaWQ9Imc4NiI+PHBhdGggaWQ9InBhdGgxMDAiIGZpbGw9InVybCgjbGluZWFyLWdyYWRpZW50LTQpIiBkPSJNMTA2LjQ2IDI2NC4yMWw2Ny4yMyAyOS42My0xLTExLjcyLTY1LjMxLTI4Ljc4LTEgMTAuODciLz48L2c+PC9nPjxnIGlkPSJnMTAyIiBjbGlwLXBhdGg9InVybCgjY2xpcC1wYXRoLTUpIj48ZyBpZD0iZzEwNCI+PHBhdGggaWQ9InBhdGgxMTgiIGZpbGw9InVybCgjbGluZWFyLWdyYWRpZW50LTUpIiBkPSJNMTEwLjc3IDIxNS40OGwtMSAxMC44OEwxNzAuMzUgMjUzbC0xLTExLjcyLTU4LjYyLTI1LjgzIi8+PC9nPjwvZz48cGF0aCBpZD0icGF0aDEyMCIgZD0iTTMwNC4wNyAxMTAuODVsMzAuOTMtOS45NGMtLjExLS4yMi0uMjEtLjQ1LS4zMi0uNjZhMTc0LjQxIDE3NC40MSAwIDAgMC0xOC41NS0yOC44M2wtMjkuMDcgMTVhMTQyLjcxIDE0Mi43MSAwIDAgMSAxNi43MyAyMy44N2MuMS4xNy4xOC4zNS4yNy41MyIgY2xhc3M9ImNscy0xMyIvPjxwYXRoIGlkPSJwYXRoMTIyIiBkPSJNMzIxLjE1IDE2OS4zN2wzMi4yMSAyLjMxYTE3Mi44NiAxNzIuODYgMCAwIDAtMy0yNS41OWwtMzIuNSAxLjExYTE0MSAxNDEgMCAwIDEgMy4yNSAyMi4xNyIgY2xhc3M9ImNscy0xMyIvPjxwYXRoIGlkPSJwYXRoMTI0IiBkPSJNMTgyIDMyMC44MWMtNzguMiAwLTE0MS44My02My42Mi0xNDEuODMtMTQxLjgyUzEwMy44MiAzNy4xNiAxODIgMzcuMTZhMTQwLjkzIDE0MC45MyAwIDAgMSA3Ni4zIDIyLjM0TDI4MC44NSAzNkExNzIuODYgMTcyLjg2IDAgMCAwIDE4MiA1LjExQzg2LjE1IDUuMTEgOC4xNSA4My4xMSA4LjE1IDE3OXM3OCAxNzMuODUgMTczLjg1IDE3My44NWM4MS45IDAgMTUwLjY5LTU3IDE2OS0xMzMuMzJMMzIwLjYyIDIwOWMtMTMuOCA2My44NC03MC42OSAxMTEuODMtMTM4LjYgMTExLjgzIiBjbGFzcz0iY2xzLTEzIi8+PGcgaWQ9ImcxMjYiIGNsaXAtcGF0aD0idXJsKCNjbGlwLXBhdGgtNikiPjxnIGlkPSJnMTI4Ij48cGF0aCBpZD0icGF0aDE0MiIgZmlsbD0idXJsKCNsaW5lYXItZ3JhZGllbnQtNikiIGQ9Ik0zMTMuMTMgNjcuNTlhMTc1LjMxIDE3NS4zMSAwIDAgMC0yOS43NS0yOC4xM2MtMS41Ny0xLjE3LTMuMTgtMi4zLTQuNzktMy40MkwyNTYgNTkuNWwtODIuMzQgODUuNjMgMTEzLjQxLTU4LjY4IDI5LjA3LTE1Yy0xLTEuMjctMi0yLjU4LTMtMy44MiIvPjwvZz48L2c+PGcgaWQ9ImcxNDQiIGNsaXAtcGF0aD0idXJsKCNjbGlwLXBhdGgtNykiPjxnIGlkPSJnMTQ2Ij48cGF0aCBpZD0icGF0aDE2MCIgZmlsbD0idXJsKCNsaW5lYXItZ3JhZGllbnQtNykiIGQ9Ik0zNTMuNTkgMTc3LjYxYzAtMi0uMTQtNC0uMjItNS45M2wtMzIuMjEtMi4zMS0xNDcuNDctMTAuNThMMzE4LjM2IDIwOWwzMC40MSAxMC41NWMuMDktLjM2LjE5LS43MS4yOC0xLjA4YTE3My42NSAxNzMuNjUgMCAwIDAgNC41Ny0zOS40N3YtMS4zNyIvPjwvZz48L2c+PGcgaWQ9ImcxNjIiIGNsaXAtcGF0aD0idXJsKCNjbGlwLXBhdGgtOCkiPjxnIGlkPSJnMTY0Ij48cGF0aCBpZD0icGF0aDE3OCIgZmlsbD0idXJsKCNsaW5lYXItZ3JhZGllbnQtOCkiIGQ9Ik0zNDguODQgMTM4LjYxYTE3Mi41NSAxNzIuNTUgMCAwIDAtMTMuODQtMzcuN2wtMzAuOTQgOS45NEwxNzUuOTIgMTUybDE0Mi00LjgzIDMyLjUtMS4xMWMtLjQ4LTIuNTEtMS01LTEuNTYtNy40OCIvPjwvZz48L2c+PC9nPjwvc3ZnPg=="/></a></g>
-  <text x="1470" y="380" class="label">Harbor</text>
-  <text x="1470" y="402" class="small">Chart and image digests</text>
-  <text x="1470" y="425" class="badge">NOT YET VALIDATED</text>
-
-  <rect x="1400" y="506" width="290" height="105" rx="10" class="external"/>
-  <g id="official-argocd-icon"><a href="https://argo-cd.readthedocs.io/"><image x="1416" y="527" width="44" height="44" preserveAspectRatio="xMidYMid meet" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiBmaWxsPSJub25lIiB2aWV3Qm94PSIwIDAgNTgxIDc0NyI+CiAgPHBhdGggaWQ9ImEiIGZpbGw9IiNmZmYiIGQ9Ik0zMzYuNzYgNDM3LjYxYzAgMjguMzEtMTguODMgNDMuMzYtNDkuMjkgNDMuMzYtMzAuNDUgMC00Ny4yLTE3Ljg0LTQ3LjItNDMuMzYgMCAwIDE2Ljc1IDIzLjY1IDQ3LjIgMjMuNjUgMzAuNDYgMCA0OS4zLTIzLjY1IDQ5LjMtMjMuNjVaIi8+CiAgPHBhdGggZmlsbD0iI0UyRjVGQyIgZD0iTTI5MC41IDU0Ny45OGMxNDguNDcgMCAyNjguODQtMTIwLjQ1IDI2OC44NC0yNjkuMDQgMC0xNDguNTgtMTIwLjM3LTI2OS4wMy0yNjguODQtMjY5LjAzLTE0OC40NyAwLTI2OC44NCAxMjAuNDUtMjY4Ljg0IDI2OS4wMyAwIDE0OC41OSAxMjAuMzcgMjY5LjA0IDI2OC44NCAyNjkuMDRaIi8+CiAgPHBhdGggZmlsbD0iI0NERUNGNiIgZD0iTTI5MC41IDUwNC4wNGMxMjEuMzYgMCAyMTkuNzQtOTguNDUgMjE5Ljc0LTIxOS45UzQxMS44NiA2NC4yNCAyOTAuNSA2NC4yNGMtMTIxLjM2IDAtMjE5Ljc0IDk4LjQ1LTIxOS43NCAyMTkuOXM5OC4zOCAyMTkuOSAyMTkuNzQgMjE5LjlaIi8+CiAgPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTIwOC4zMSA5MS41MWExMi45OCAxMi45OCAwIDEgMCAwLTI1Ljk2IDEyLjk4IDEyLjk4IDAgMCAwIDAgMjUuOTZabS05Ni41NyAzMjUuODJhNC41IDQuNSAwIDEgMCA3LjA4LTUuNTRjLTg3LjgtMTEyLjIxLTM3LjE1LTI1Ny42NSA2Mi41LTMxNC43NGE0LjUgNC41IDAgMCAwLTQuNDctNy44QzczLjIzIDE0OC42IDIwLjAzIDMwMC4xMiAxMTEuNzQgNDE3LjMzWiIvPgogIDxwYXRoIGZpbGw9IiNCNUQyRjMiIGQ9Ik0xOS4yNiAyMjUuNTRhMy41IDMuNSAwIDEgMC03IDBoN1ptLTcgMTA1LjM4YTMuNSAzLjUgMCAxIDAgNyAwaC03Wm01NTUuMDctMTA1Ljg4YTMuNSAzLjUgMCAxIDAtNyAwaDdabS03IDEwNS4zOGEzLjUgMy41IDAgMSAwIDcgMGgtN1pNMjg5Ljc5IDU1NS45N2MxNTMuMjggMCAyNzcuNTQtMTI0LjM1IDI3Ny41NC0yNzcuNzNoLTdjMCAxNDkuNTItMTIxLjEzIDI3MC43My0yNzAuNTQgMjcwLjczdjdabTI3Ny41NC0yNzcuNzNDNTY3LjMzIDEyNC44NCA0NDMuMDcuNSAyODkuNzkuNXY3YzE0OS40MSAwIDI3MC41NCAxMjEuMjEgMjcwLjU0IDI3MC43NGg3Wk0yODkuNzkuNUMxMzYuNTEuNSAxMi4yNiAxMjQuODUgMTIuMjYgMjc4LjI0aDdDMTkuMjYgMTI4LjcgMTQwLjM4IDcuNSAyODkuNzkgNy41di03Wk0xMi4yNiAyNzguMjRjMCAxNTMuMzggMTI0LjI1IDI3Ny43MyAyNzcuNTMgMjc3Ljczdi03Yy0xNDkuNCAwLTI3MC41My0xMjEuMi0yNzAuNTMtMjcwLjczaC03Wm0wLTUyLjd2MTA1LjM4aDdWMjI1LjU0aC03Wm01NDguMDctLjV2MTA1LjM4aDdWMjI1LjA0aC03WiIvPgogIDxwYXRoIGZpbGw9IiNCNUQyRjMiIGQ9Ik0yMS42NiAyMjUuNzNhMTAuODQgMTAuODQgMCAxIDAtMjEuNjYgMHYxMDYuNDNhMTAuODQgMTAuODQgMCAxIDAgMjEuNjYgMFYyMjUuNzNabTU1OS4zNCAwYTEwLjg0IDEwLjg0IDAgMSAwLTIxLjY2IDB2MTA2LjQzYTEwLjg0IDEwLjg0IDAgMSAwIDIxLjY2IDBWMjI1LjczWiIvPgogIDxwYXRoIGZpbGw9IiNGRTczM0UiIGQ9Ik0xNzEuMTcgNjg3Ljc2YzEyLjUzLTUuMSA5Ljk4LTEwLjIgOS45OC0xMi43NGwtNi4xLTkyLjU1LTUuMzctNDYuMy04LjEyLTI4OS4wN2MwLTY4LjYgNTAuNzMtMTMyLjcyIDEyNy4zLTEzMi43MnMxMzAuNzYgNjEuNzEgMTMwLjg4IDEzMi43N2MtMi4yIDEzNy4yNC01LjkgMTg5LjQ3LTExLjA3IDI4OC4wMi0uNjMgMTMuNDctMi4zOCAzMy44Ni0yLjk2IDQ2LjMyLTIuODggNjEuNjYtNi4xNCA5MS44Ny02LjE0IDkzLjUzIDAgMi41NS0yLjU0IDcuNjQgOS45OCAxMi43NCAxMi41MiA1LjEgNDEuNDYgMTEuNzEgNDEuNDYgMTMuMzMgMCAxLjYtNDguODkgMC00OC44OSAwLTI4LjAyIDAtMjguMDItMjAuOTgtMjguMDItMjYuMDcgMC01LjEtNy42NC05Mi42LTcuNjQtOTIuNmwtMi41NSAxMTIuOTljMCA1LjEgMi41NSAxMi43NCAyMC4zOCAxNy44NCAwIDAgMzguOTEgNS44OSAzOC45MSA4LjAxIDAgMi4xMy00Ni41NSAwLTQ2LjU1IDAtMzUuNDUgMC0zNS40NS0yMC43NS0zNS40NS0yMC43NWwtNy42NC05Mi42UzMzMSA3MDAuNSAzMzEgNzEzLjI0YzAgOS45OSAxLjczIDE3LjYzIDI5LjU0IDIyLjczIDEzLjQzIDMuNzMgNDAuNTQgOC4zNSA0MC41NCAxMC4yIDAgMS44NS02MS44NiAwLTYxLjg2IDAtMzMuMTEtMi41NS0zNi4yNC0yNS41LTM2LjI0LTI1LjVsLTEyLjU1LTQ2LjE0LTEyLjUgNDYuMTVzLTUuMDkgMjIuOTQtMzguMiAyNS40OWMwIDAtNTYuMTcgMS44NS01Ni4xNyAwczIyLjUtNS45OSAzNi44MS0xMC4yYzE5LjM2LTUuNjkgMjkuNTUtMTIuNzQgMjkuNTUtMjIuNzMgMC0xMi43NC0yLjU1LTEwNS4zNS0yLjU1LTEwNS4zNWwtNy42NCA5Mi42czAgMjIuNzQtMzUuNDUgMjIuNzRjMCAwLTUwLjUuMTUtNTAuNS0xLjk4IDAtMi4xMiA0Mi42NC04IDQyLjY0LTggMTcuODMtNS4xIDIwLjM4LTEyLjc1IDIwLjM4LTE3Ljg1bC0yLjU1LTExM3MtNy42NCA4Ny41LTcuNjQgOTIuNmMwIDUuMSAwIDI4LjA1LTI4LjAyIDI4LjA1IDAgMC00Ny4xMy0yLjMzLTQ3LjEzLTMuOTUgMC0xLjYgMjcuMTgtNi4yNSAzOS43LTExLjM1WiIvPgogIDxwYXRoIGZpbGw9IiNGRTY0NDYiIGQ9Ik0xNjkuNjggNTM2LjE2cy01LjIzIDEyLjgtMTcuMDUgMTkuN2MtMTEuODEgNi45LTI1LjUxIDkuMTQtMzguNCAxMC44NCAwIDAgMTcuNzIgOC44NyAzOS4zOSA2LjkgMTMuNTgtMS4xIDE5LjI4IDIuMzYgMjEuNDIgOC44N2wtNS4zNi00Ni4zWm0yMzguOTktLjk5czcuNjMgMTIuOCAxOS40NSAxOS43YzExLjgyIDYuOSAyNS41MSA5LjE1IDM4LjQgMTAuODUgMCAwLTE3LjcyIDguODctMzkuMzggNi45LTEzLjU4LTEuMS0xOS4yOSAyLjM1LTIxLjQzIDguODdsMi45Ni00Ni4zMloiLz4KICA8cGF0aCBmaWxsPSIjRkU2NDQ2IiBkPSJtNDA4LjgxIDUzMyAuOTktMTYuMDJjLTYyLjU2IDI5LjU0LTEyMC43IDI2LjQzLTEyMC43IDI2LjQzcy01OC40OSAyLjQ1LTExOS45Mi0yNi41N2wuNCAxNS41N3M0My44MiAyNi45NCAxMTkuNTIgMjYuOTRjNzUuNyAwIDExOS43MS0yNi4zNSAxMTkuNzEtMjYuMzVaIiBvcGFjaXR5PSIuMyIvPgogIDxwYXRoIGZpbGw9IiNGRUE3NzciIGQ9Ik0yMzguNzggMTk0LjI1YTE3Ljg0IDE3Ljg0IDAgMSAwLS4wMS0zNS42NyAxNy44NCAxNy44NCAwIDAgMCAuMDEgMzUuNjdaIiBvcGFjaXR5PSIuNSIvPgogIDxwYXRoIGZpbGw9IiNGRTZCM0MiIGQ9Ik00MTkuNSAyNDkuMDZzMS44OC0yMi4zNC03Ljg4LTQ4Ljk0Yy0yNi43Ny03My4wMS05Mi41Ni04Ny43MS0xMjguMDItODUuNjQgMCAwIDUwLjI4IDIzLjc2IDUyLjYxIDk5LjggMS4wNiAzMy43MiAxLjA2IDM0Ljc4IDEuMDYgMzQuNzhoODIuMjNaIi8+CiAgPHVzZSB4bGluazpocmVmPSIjYSIvPgogIDx1c2UgeGxpbms6aHJlZj0iI2EiLz4KICA8cGF0aCBmaWxsPSIjZmZmIiBkPSJNMzM2Ljc2IDQzNy42MWMwIDI4LjMxLTExLjM5IDcyLjkyLTQ5LjI5IDcyLjkycy00Ny4yLTQ3LjQtNDcuMi03Mi45MmMwIDAgMCA0My4zNiA0Ny4yIDQzLjM2IDUxLjYyIDAgNDkuMy00My4zNiA0OS4zLTQzLjM2WiIvPgogIDxwYXRoIGZpbGw9IiMwNzA5MDkiIGQ9Ik0zMzYuNzYgNDM3LjYxYzAgMjguMzEtMTEuMzkgNzIuOTItNDkuMjkgNzIuOTJzLTQ3LjItNDcuNC00Ny4yLTcyLjkyYzAgMCAwIDQzLjM2IDQ3LjIgNDMuMzYgNTEuNjIgMCA0OS4zLTQzLjM2IDQ5LjMtNDMuMzZaIi8+CiAgPHBhdGggZmlsbD0iI0ZFNjQ0NiIgZD0iTTE5Ny45MyAzOTQuMjVhNzcuODIgNzcuODIgMCAwIDAgNzcuOC03Ny44NWMwLTQzLTM0LjgzLTc3Ljg1LTc3LjgtNzcuODVhNzcuODIgNzcuODIgMCAwIDAtNzcuOCA3Ny44NWMwIDQzIDM0Ljg0IDc3Ljg1IDc3LjggNzcuODVaIi8+CiAgPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTE5Ny43MyAzNzguMzJhNjAuOTQgNjAuOTQgMCAwIDAgNjAuOTItNjAuOTYgNjAuOTQgNjAuOTQgMCAwIDAtNjAuOTItNjAuOTcgNjAuOTQgNjAuOTQgMCAwIDAtNjAuOTIgNjAuOTcgNjAuOTQgNjAuOTQgMCAwIDAgNjAuOTIgNjAuOTZaIi8+CiAgPHBhdGggZmlsbD0iIzA5MEIwQiIgZD0iTTE5NS45NiAzMjUuMjdhMTguNzIgMTguNzIgMCAxIDAtLjAxLTM3LjQ0IDE4LjcyIDE4LjcyIDAgMCAwIC4wMSAzNy40NFoiLz4KICA8cGF0aCBmaWxsPSIjRkU2NDQ2IiBkPSJNMzgxLjEgMzk0LjI1YTc3LjgyIDc3LjgyIDAgMCAwIDc3Ljc5LTc3Ljg1YzAtNDMtMzQuODMtNzcuODUtNzcuOC03Ny44NWE3Ny44MiA3Ny44MiAwIDAgMC03Ny43OSA3Ny44NWMwIDQzIDM0LjgzIDc3Ljg1IDc3LjggNzcuODVaIi8+CiAgPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTM3OCAzNzguMjFhNjAuOTQgNjAuOTQgMCAwIDAgNjAuOTMtNjAuOTZBNjAuOTQgNjAuOTQgMCAwIDAgMzc4IDI1Ni4yOWE2MC45NCA2MC45NCAwIDAgMC02MC45MiA2MC45NkE2MC45NCA2MC45NCAwIDAgMCAzNzggMzc4LjIxWiIvPgogIDxwYXRoIGZpbGw9IiMwOTBCMEIiIGQ9Ik0zNzkuMTMgMzI1LjI3YTE4LjcyIDE4LjcyIDAgMSAwLS4wMi0zNy40NCAxOC43MiAxOC43MiAwIDAgMCAuMDEgMzcuNDRaIi8+Cjwvc3ZnPg=="/></a></g>
-  <text x="1470" y="537" class="label">Argo CD</text>
-  <text x="1470" y="559" class="small">Application sync and health</text>
-  <text x="1470" y="582" class="badge">NOT YET VALIDATED</text>
-
-  <rect x="1400" y="670" width="290" height="105" rx="10" class="external"/>
-  <use href="#cluster" x="1416" y="691" width="44" height="44"/>
-  <text x="1470" y="701" class="label">Workload clusters</text>
-  <text x="1470" y="723" class="small">Managed by existing GitOps</text>
-  <text x="1470" y="746" class="tiny">Not written by the agents</text>
-  <path d="M1350 245H1390" class="optionalLine"/>
-  <path d="M1400 205V185H510V197" class="optionalLine"/>
-  <path d="M1350 400H1390" class="optionalLine"/>
-  <path d="M1350 557H1390" class="optionalLine"/>
-  <path d="M1545 611V660" class="optionalLine"/>
-
-  <text x="40" y="925" class="section">Azure and operational dependencies</text>
-  <rect x="40" y="947" width="355" height="112" rx="10" class="external"/>
-  <g id="official-acr-icon"><image x="57" y="972" width="44" height="44" preserveAspectRatio="xMidYMid meet" href="data:image/svg+xml;base64,PHN2ZyBpZD0iZTlmN2JhNzMtNTZiOC00ODY0LTk2ZmYtZGNlODBiZWY3MjlhIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxOCIgaGVpZ2h0PSIxOCIgdmlld0JveD0iMCAwIDE4IDE4Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImJkZjI3ZGM2LTAyNWMtNDgwNS04YmZkLTNhMDVkZWZkM2ZiZCIgeDE9IjguNjM3IiB5MT0iLTEuOTkxIiB4Mj0iOC42MzciIHkyPSIxNi43MzkiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM1ZWEwZWYiIC8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDA3OGQ0IiAvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJmY2Q2YzZjNy1lMmViLTRhMzItYjkxNC0zYTg0ODU1ODVhMWIiIHgxPSIxMi45NiIgeTE9IjguNTYxIiB4Mj0iMTIuOTYiIHkyPSI2LjE0MSIgZ3JhZGllbnRUcmFuc2Zvcm09Im1hdHJpeCgxLCAwLCAwLCAtMSwgMCwgMjApIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjMzMzMTMyIiAvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzViNWE1YyIgLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cGF0aCBkPSJNNy40Myw4LjE3OGwyLjU4OS0xLjU3Myw3LjI1NSwyLjczMUEzLjY2NCwzLjY2NCwwLDAsMCwxNi4yMyw3LjQ5bC0uMDEtLjA1QTQuMTk0LDQuMTk0LDAsMCwwLDE0LDYuMzJhNC45MSw0LjkxLDAsMCwwLTUuMS00LjdBNS4wNzEsNS4wNzEsMCwwLDAsNC4wNiw0LjkxLDQuNjIxLDQuNjIxLDAsMCwwLDAsOS4zOWE0LjczLDQuNzMsMCwwLDAsNC44OSw0LjU0SDcuNDNaIiBmaWxsPSJ1cmwoI2JkZjI3ZGM2LTAyNWMtNDgwNS04YmZkLTNhMDVkZWZkM2ZiZCkiIC8+PHBvbHlnb24gcG9pbnRzPSIxMC4wNyA3LjE1OSAxMC4wOCAxMS40MzkgMTcuOTkgMTMuMTE5IDE3Ljk5IDEwLjEzOSAxMC4wNyA3LjE1OSIgZmlsbD0iIzc2NzY3NiIgLz48cG9seWxpbmUgcG9pbnRzPSIxMC4wNyA3LjE1OSA3LjkzIDguNDU5IDcuOTMgMTIuNDM5IDEwLjA4IDExLjQzOSIgZmlsbD0iIzk5OSIgLz48cG9seWdvbiBwb2ludHM9IjEzLjY4IDExLjQ5OSAxNC40IDExLjY5OSAxNC40IDkuMzY5IDEzLjY4IDkuMTE5IDEzLjY4IDExLjQ5OSIgZmlsbD0iI2EzYTNhMyIgLz48cG9seWdvbiBwb2ludHM9IjEyLjk2IDguODg5IDEyLjI0IDguNjI5IDEyLjI0IDExLjExOSAxMi45NiAxMS4zMTkgMTIuOTYgOC44ODkiIGZpbGw9IiNhM2EzYTMiIC8+PHBvbHlnb24gcG9pbnRzPSIxNS4xMiAxMS44ODkgMTUuODIgMTIuMDc5IDE1Ljg0IDkuODU5IDE1LjEyIDkuNjE5IDE1LjEyIDExLjg4OSIgZmlsbD0iI2EzYTNhMyIgLz48cG9seWdvbiBwb2ludHM9IjEwLjgxIDEwLjc0OSAxMS41MyAxMC45MjkgMTEuNTMgOC4zOTkgMTAuODEgOC4xNTkgMTAuODEgMTAuNzQ5IiBmaWxsPSIjYTNhM2EzIiAvPjxwb2x5Z29uIHBvaW50cz0iMTcuMjcgMTAuMzQ5IDE2LjU1IDEwLjA5OSAxNi41NSAxMi4yNjkgMTcuMjcgMTIuNDY5IDE3LjI3IDEwLjM0OSIgZmlsbD0iI2EzYTNhMyIgLz48cGF0aCBpZD0iZWYwZDFiNTQtYTFlNy00Y2I5LWE0ZTUtOGE4NTE4ZTdjMTI3IiBkPSJNOC42NiwxMS4zNjlsLS4zNi4yMVY4Ljc0OWwuMzYtLjE5Wm0uNzEtMy4yMkw5LDguMzg5djIuNzVsLjM3LS4yWiIgZmlsbD0iI2IzYjNiMyIgLz48cG9seWdvbiBwb2ludHM9IjE3Ljk5IDEzLjExOSAxNS44MyAxMy44NTkgNy45MyAxMi40MzkgMTAuMDggMTEuNDM5IDE3Ljk5IDEzLjExOSIgZmlsbD0idXJsKCNmY2Q2YzZjNy1lMmViLTRhMzItYjkxNC0zYTg0ODU1ODVhMWIpIiAvPjxwb2x5Z29uIHBvaW50cz0iMTcuOTkgMTYuMTY5IDEwLjA0IDE3LjY3OSAxMC4wOCAxMi4wODkgMTcuOTkgMTMuNTU5IDE3Ljk5IDE2LjE2OSIgZmlsbD0iIzc2NzY3NiIgLz48cG9seWdvbiBwb2ludHM9IjEwLjgxIDE2Ljc1OSAxMC44MSAxMy4yMDkgMTEuNTMgMTMuMjk5IDExLjUzIDE2LjYzOSAxMC44MSAxNi43NTkiIGZpbGw9IiNhM2EzYTMiIC8+PHBvbHlnb24gcG9pbnRzPSIxMi45NiAxNi4zOTkgMTIuMjQgMTYuNTI5IDEyLjI0IDEzLjM4OSAxMi45NiAxMy40OTkgMTIuOTYgMTYuMzk5IDEyLjk2IDE2LjM5OSIgZmlsbD0iI2EzYTNhMyIgLz48cG9seWdvbiBwb2ludHM9IjEzLjY4IDE2LjI4OSAxMy42OCAxMy41NjkgMTQuNCAxMy42NTkgMTQuNCAxNi4xNTkgMTMuNjggMTYuMjg5IiBmaWxsPSIjYTNhM2EzIiAvPjxwb2x5Z29uIHBvaW50cz0iMTUuODMgMTUuOTA5IDE1LjEyIDE2LjAzOSAxNS4xMiAxMy43NDkgMTUuODMgMTMuODU5IDE1LjgzIDE1LjkwOSIgZmlsbD0iI2EzYTNhMyIgLz48cG9seWdvbiBwb2ludHM9IjE3LjI5IDE1LjY3OSAxNi41NSAxNS44MDkgMTYuNTUgMTMuOTI5IDE3LjI0IDE0LjAxOSAxNy4yOSAxNS42NzkiIGZpbGw9IiNhM2EzYTMiIC8+PHBhdGggaWQ9ImI5ZjI1ZWI0LTRjODgtNDVjMi1iYzRkLWY5OTI3NTdkN2UwZSIgZD0iTTcuOTMsMTYuNHYtMy4yNmwyLjE2LTF2NS42WiIgZmlsbD0iIzk5OSIgLz48cGF0aCBpZD0iZWI5MjAwYTctNDY5My00NDI3LWJkYWUtYjMzY2U5MGZmN2YyIiBkPSJNOC42MSwxNi4zODlsLS4zMi0uMTZ2LTIuNzZsLjMyLS4xNVptLjc3LTMuNDUtLjM4LjE5djMuNDhsLjM3LjE5di0zLjg2WiIgZmlsbD0iI2IzYjNiMyIgLz48L3N2Zz4="/></g>
-  <text x="113" y="979" class="label">Azure Container Registry</text>
-  <text x="113" y="1001" class="small">Existing registry and image pull</text>
-  <text x="113" y="1023" class="tiny">CI image publication configured separately</text>
-
-  <rect x="420" y="947" width="355" height="112" rx="10" class="external"/>
-  <g id="official-keyvault-icon"><image x="437" y="972" width="44" height="44" preserveAspectRatio="xMidYMid meet" href="data:image/svg+xml;base64,PHN2ZyBpZD0iYmM5MzE2OWEtMjRjNC00Njg2LTlmMzctYzdlNGY1M2IzZDM0IiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxOCIgaGVpZ2h0PSIxOCIgdmlld0JveD0iMCAwIDE4IDE4Ij48ZGVmcz48cmFkaWFsR3JhZGllbnQgaWQ9ImZiMTE0YzkzLTdjMTYtNDU0MC04OTlhLTA3OTYwNDE2MjllNiIgY3g9IjkiIGN5PSI5IiByPSI4LjUiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBvZmZzZXQ9IjAuMTgiIHN0b3AtY29sb3I9IiM1ZWEwZWYiIC8+PHN0b3Agb2Zmc2V0PSIwLjU2IiBzdG9wLWNvbG9yPSIjNWM5ZmVlIiAvPjxzdG9wIG9mZnNldD0iMC42OSIgc3RvcC1jb2xvcj0iIzU1OWNlZCIgLz48c3RvcCBvZmZzZXQ9IjAuNzgiIHN0b3AtY29sb3I9IiM0YTk3ZTkiIC8+PHN0b3Agb2Zmc2V0PSIwLjg2IiBzdG9wLWNvbG9yPSIjMzk5MGU0IiAvPjxzdG9wIG9mZnNldD0iMC45MyIgc3RvcC1jb2xvcj0iIzIzODdkZSIgLz48c3RvcCBvZmZzZXQ9IjAuOTkiIHN0b3AtY29sb3I9IiMwODdiZDYiIC8+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMDA3OGQ0IiAvPjwvcmFkaWFsR3JhZGllbnQ+PHJhZGlhbEdyYWRpZW50IGlkPSJlYzQ3OGJkMy01YjM4LTRlN2YtYjY2MS0xMWYzNTU1NzhiZmYiIGN4PSIzOC45NSIgY3k9IjE4Mi4wNyIgcj0iOS44OCIgZ3JhZGllbnRUcmFuc2Zvcm09InRyYW5zbGF0ZSgtMjguNzEgLTE2My4yNCkgc2NhbGUoMC45NCAwLjk0KSIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIG9mZnNldD0iMC4yNyIgc3RvcC1jb2xvcj0iI2ZmZDcwZiIgLz48c3RvcCBvZmZzZXQ9IjAuNDkiIHN0b3AtY29sb3I9IiNmZmNiMTIiIC8+PHN0b3Agb2Zmc2V0PSIwLjg4IiBzdG9wLWNvbG9yPSIjZmVhYzE5IiAvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZlYTExYiIgLz48L3JhZGlhbEdyYWRpZW50PjwvZGVmcz48dGl0bGU+SWNvbi1zZWN1cml0eS0yNDU8L3RpdGxlPjxwYXRoIGlkPSJhYWNmODMxMS1hMzE3LTQwMGYtYjYxMy03NGJkMDBkYTVjZTMiIGQ9Ik05LC41QTguNSw4LjUsMCwxLDAsMTcuNSw5LDguNTEsOC41MSwwLDAsMCw5LC41Wk05LDE2LjM0QTcuMzQsNy4zNCwwLDEsMSwxNi4zNCw5LDcuMzQsNy4zNCwwLDAsMSw5LDE2LjM0WiIgZmlsbD0idXJsKCNmYjExNGM5My03YzE2LTQ1NDAtODk5YS0wNzk2MDQxNjI5ZTYpIiAvPjxjaXJjbGUgY3g9IjkiIGN5PSI5IiByPSI3LjM0IiBmaWxsPSIjZmZmIiAvPjxnPjxwYXRoIGlkPSJiZDk4M2M0MS1kYjczLTQwZWMtYTRmNC1kYTEyMTNmYzk5MjQiIGQ9Ik0xMy40NCw3LjMzYTEuODQsMS44NCwwLDAsMCwwLTIuNTloMEwxMC4yOSwxLjU4YTEuODMsMS44MywwLDAsMC0yLjU4LDBoMEw0LjU2LDQuNzRhMS44NCwxLjg0LDAsMCwwLDAsMi41OUw3LjE4LDEwYS41MS41MSwwLDAsMSwuMTUuMzZ2NC44OGEuNjMuNjMsMCwwLDAsLjE4LjQ0bDEuMiwxLjJhLjQxLjQxLDAsMCwwLC41OCwwbDEuMTYtMS4xNmgwbC42OC0uNjhhLjI1LjI1LDAsMCwwLDAtLjM0bC0uNDktLjQ5YS4yNy4yNywwLDAsMSwwLS4zN2wuNDktLjQ5YS4yNS4yNSwwLDAsMCwwLS4zNGwtLjQ5LS40OWEuMjcuMjcsMCwwLDEsMC0uMzdsLjQ5LS40OWEuMjUuMjUsMCwwLDAsMC0uMzRsLS42OC0uNjl2LS4yNVpNOSwyLjM1QTEsMSwwLDAsMSw5LDQuNDIsMSwxLDAsMSwxLDksMi4zNVoiIGZpbGw9InVybCgjZWM0NzhiZDMtNWIzOC00ZTdmLWI2NjEtMTFmMzU1NTc4YmZmKSIgLz48cGF0aCBpZD0iYWQyZTdlNDQtOWJmZC00Nzc1LThiZjQtOGVmMjZhNTQ0OTIxIiBkPSJNOC4xOCwxNS4zaDBhLjIzLjIzLDAsMCwwLC4zOC0uMTd2LTRhLjI0LjI0LDAsMCwwLS4xMS0uMmgwYS4yMi4yMiwwLDAsMC0uMzQuMnY0QS4yOC4yOCwwLDAsMCw4LjE4LDE1LjNaIiBmaWxsPSIjZmY5MzAwIiBvcGFjaXR5PSIwLjc1IiAvPjxyZWN0IGlkPSJhOTk2ZmJmZi0zOTM2LTRiMjQtYjQwNy0zNjkzMzZjMTQzYmEiIHg9IjYuNDgiIHk9IjUuNzkiIHdpZHRoPSI1LjE3IiBoZWlnaHQ9IjAuNjEiIHJ4PSIwLjI4IiBmaWxsPSIjZmY5MzAwIiBvcGFjaXR5PSIwLjc1IiAvPjxyZWN0IGlkPSJiYjEyZDMxYy0zMzUyLTRhMTgtODdkZC1hMTY5YTRhODcyMWQiIHg9IjYuNDgiIHk9IjYuNzgiIHdpZHRoPSI1LjE3IiBoZWlnaHQ9IjAuNjEiIHJ4PSIwLjI4IiBmaWxsPSIjZmY5MzAwIiBvcGFjaXR5PSIwLjc1IiAvPjwvZz48L3N2Zz4="/></g>
-  <text x="493" y="979" class="label">Azure Key Vault</text>
-  <text x="493" y="1001" class="small">GitLab token via CSI mount</text>
-  <text x="493" y="1023" class="tiny">Worker and poller; API configured separately</text>
-
-  <rect x="800" y="947" width="355" height="112" rx="10" class="external"/>
-  <g id="official-openai-icon"><image x="817" y="972" width="44" height="44" preserveAspectRatio="xMidYMid meet" href="data:image/svg+xml;base64,PHN2ZyBpZD0idXVpZC1hZGJkYWU4ZS01YTQxLTQ2ZDEtOGMxOC1hYTczY2RiZmVlMzIiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjE4IiB2aWV3Qm94PSIwIDAgMTggMTgiPjxkZWZzPjxyYWRpYWxHcmFkaWVudCBpZD0idXVpZC0yYTc0MDdhYS1iNzg3LTQ4ZGQtYTk2YS0wZDgxYWI2ZTkzYmIiIGN4PSItNjcuOTgxIiBjeT0iNzkzLjE5OSIgcj0iLjQ1IiBncmFkaWVudFRyYW5zZm9ybT0idHJhbnNsYXRlKC0xNzkzOS4wMyAyMDM2OC4wMjkpIHJvdGF0ZSg0NSkgc2NhbGUoMjUuMDkxIC0zNC4xNDkpIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjODNiOWY5IiAvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzAwNzhkNCIgLz48L3JhZGlhbEdyYWRpZW50PjwvZGVmcz48cGF0aCBkPSJtMCwyLjd2MTIuNmMwLDEuNDkxLDEuMjA5LDIuNywyLjcsMi43aDEyLjZjMS40OTEsMCwyLjctMS4yMDksMi43LTIuN1YyLjdjMC0xLjQ5MS0xLjIwOS0yLjctMi43LTIuN0gyLjdDMS4yMDksMCwwLDEuMjA5LDAsMi43Wk0xMC44LDB2My42YzAsMy45NzYsMy4yMjQsNy4yLDcuMiw3LjJoLTMuNmMtMy45NzYsMC03LjE5OSwzLjIyMi03LjIsNy4xOTh2LTMuNTk4YzAtMy45NzYtMy4yMjQtNy4yLTcuMi03LjJoMy42YzMuOTc2LDAsNy4yLTMuMjI0LDcuMi03LjJaIiBmaWxsPSJ1cmwoI3V1aWQtMmE3NDA3YWEtYjc4Ny00OGRkLWE5NmEtMGQ4MWFiNmU5M2JiKSIgc3Ryb2tlLXdpZHRoPSIwIiAvPjwvc3ZnPg=="/></g>
-  <text x="873" y="979" class="label">Azure OpenAI</text>
-  <text x="873" y="1001" class="small">Required for enabled query routing</text>
-  <text x="873" y="1023" class="tiny">Raw questions stay in the application</text>
-
-  <rect x="1180" y="947" width="520" height="112" rx="10" class="external"/>
-  <text x="1200" y="978" class="label">Legend</text>
-  <path d="M1202 997H1270" class="line"/>
-  <text x="1284" y="1002" class="small">Implemented in code</text>
-  <path d="M1202 1028H1270" class="optionalLine"/>
-  <text x="1284" y="1033" class="small">Optional, external or requires setup</text>
-
-  <text x="40" y="1102" class="small">Safety: no automatic promotion or merge. A draft rollback MR requires separate approval, enabled writes and GitLab review.</text>
-  <text x="40" y="1125" class="tiny">The staging image predates query, bundle and rollback. LangGraph currently checkpoints outcomes; it does not orchestrate these agents.</text>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1760" height="1290" viewBox="0 0 1760 1290" role="img" aria-labelledby="title description" font-family="Segoe UI, Arial, sans-serif">
+<title id="title">GitOps agent control plane - solution architecture</title>
+<desc id="description">GitHub and GitLab CI publish an image to Azure Container Registry and Harbor. An AKS control plane with an API and console, event worker, poller, query agent, traceability indexer, bundles and PostgreSQL verifies the evidence chain from Jira reference to merge request, commit, image digest, approved bundle, deployment and runtime observation. Argo CD is read only and syncs an idle runtime canary by manual action. Azure OpenAI only classifies generic keywords.</desc>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9 Z" fill="#466a8a"/></marker><marker id="arrow-optional" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9 Z" fill="#b27c26"/></marker></defs>
+<rect width="1760" height="1290" fill="#ffffff"/>
+<text x="880.0" y="46" font-size="28" font-weight="700" fill="#0f172a" text-anchor="middle">GitOps Agent Control Plane</text>
+<text x="880.0" y="74" font-size="14.5" font-weight="400" fill="#64748b" text-anchor="middle">Solution architecture: delivery pipeline, control plane and the evidence chain it verifies (staging prototype)</text>
+<rect x="30" y="100" width="360" height="750" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="50" y="128" font-size="13" font-weight="700" fill="#475569" text-anchor="start" letter-spacing="1.2">SOURCE AND DELIVERY</text>
+<rect x="60" y="150" width="300" height="96" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<svg x="74" y="178" width="40" height="40" viewBox="0 0 24 24" ><g fill="#181717"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></g></svg>
+<text x="237.0" y="178" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">GitHub</text>
+<text x="237.0" y="202" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Source repository</text>
+<text x="237.0" y="222" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Actions: tests, image, digest evidence</text>
+<rect x="60" y="290" width="300" height="84" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.8"/>
+<svg x="74" y="312" width="40" height="40" viewBox="0 0 18 18" ><defs><linearGradient id="azure-container-registry-bdf27dc6-025c-4805-8bfd-3a05defd3fbd" x1="8.637" y1="-1.991" x2="8.637" y2="16.739" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#5ea0ef" /><stop offset="1" stop-color="#0078d4" /></linearGradient><linearGradient id="azure-container-registry-fcd6c6c7-e2eb-4a32-b914-3a8485585a1b" x1="12.96" y1="8.561" x2="12.96" y2="6.141" gradientTransform="matrix(1, 0, 0, -1, 0, 20)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#333132" /><stop offset="1" stop-color="#5b5a5c" /></linearGradient></defs><path d="M7.43,8.178l2.589-1.573,7.255,2.731A3.664,3.664,0,0,0,16.23,7.49l-.01-.05A4.194,4.194,0,0,0,14,6.32a4.91,4.91,0,0,0-5.1-4.7A5.071,5.071,0,0,0,4.06,4.91,4.621,4.621,0,0,0,0,9.39a4.73,4.73,0,0,0,4.89,4.54H7.43Z" fill="url(#azure-container-registry-bdf27dc6-025c-4805-8bfd-3a05defd3fbd)" /><polygon points="10.07 7.159 10.08 11.439 17.99 13.119 17.99 10.139 10.07 7.159" fill="#767676" /><polyline points="10.07 7.159 7.93 8.459 7.93 12.439 10.08 11.439" fill="#999" /><polygon points="13.68 11.499 14.4 11.699 14.4 9.369 13.68 9.119 13.68 11.499" fill="#a3a3a3" /><polygon points="12.96 8.889 12.24 8.629 12.24 11.119 12.96 11.319 12.96 8.889" fill="#a3a3a3" /><polygon points="15.12 11.889 15.82 12.079 15.84 9.859 15.12 9.619 15.12 11.889" fill="#a3a3a3" /><polygon points="10.81 10.749 11.53 10.929 11.53 8.399 10.81 8.159 10.81 10.749" fill="#a3a3a3" /><polygon points="17.27 10.349 16.55 10.099 16.55 12.269 17.27 12.469 17.27 10.349" fill="#a3a3a3" /><path id="azure-container-registry-ef0d1b54-a1e7-4cb9-a4e5-8a8518e7c127" d="M8.66,11.369l-.36.21V8.749l.36-.19Zm.71-3.22L9,8.389v2.75l.37-.2Z" fill="#b3b3b3" /><polygon points="17.99 13.119 15.83 13.859 7.93 12.439 10.08 11.439 17.99 13.119" fill="url(#azure-container-registry-fcd6c6c7-e2eb-4a32-b914-3a8485585a1b)" /><polygon points="17.99 16.169 10.04 17.679 10.08 12.089 17.99 13.559 17.99 16.169" fill="#767676" /><polygon points="10.81 16.759 10.81 13.209 11.53 13.299 11.53 16.639 10.81 16.759" fill="#a3a3a3" /><polygon points="12.96 16.399 12.24 16.529 12.24 13.389 12.96 13.499 12.96 16.399 12.96 16.399" fill="#a3a3a3" /><polygon points="13.68 16.289 13.68 13.569 14.4 13.659 14.4 16.159 13.68 16.289" fill="#a3a3a3" /><polygon points="15.83 15.909 15.12 16.039 15.12 13.749 15.83 13.859 15.83 15.909" fill="#a3a3a3" /><polygon points="17.29 15.679 16.55 15.809 16.55 13.929 17.24 14.019 17.29 15.679" fill="#a3a3a3" /><path id="azure-container-registry-b9f25eb4-4c88-45c2-bc4d-f992757d7e0e" d="M7.93,16.4v-3.26l2.16-1v5.6Z" fill="#999" /><path id="azure-container-registry-eb9200a7-4693-4427-bdae-b33ce90ff7f2" d="M8.61,16.389l-.32-.16v-2.76l.32-.15Zm.77-3.45-.38.19v3.48l.37.19v-3.86Z" fill="#b3b3b3" /></svg>
+<text x="237.0" y="318" font-size="15.5" font-weight="700" fill="#1e1b4b" text-anchor="middle">Azure Container Registry</text>
+<text x="237.0" y="342" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Image tagged by commit SHA</text>
+<text x="237.0" y="362" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Pulled by AKS</text>
+<rect x="60" y="420" width="300" height="110" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<svg x="74" y="455" width="40" height="40" viewBox="0 0 24 24" ><g fill="#FC6D26"><path d="m23.6004 9.5927-.0337-.0862L20.3.9814a.851.851 0 0 0-.3362-.405.8748.8748 0 0 0-.9997.0539.8748.8748 0 0 0-.29.4399l-2.2055 6.748H7.5375l-2.2057-6.748a.8573.8573 0 0 0-.29-.4412.8748.8748 0 0 0-.9997-.0537.8585.8585 0 0 0-.3362.4049L.4332 9.5015l-.0325.0862a6.0657 6.0657 0 0 0 2.0119 7.0105l.0113.0087.03.0213 4.976 3.7264 2.462 1.8633 1.4995 1.1321a1.0085 1.0085 0 0 0 1.2197 0l1.4995-1.1321 2.4619-1.8633 5.006-3.7489.0125-.01a6.0682 6.0682 0 0 0 2.0094-7.003z"/></g></svg>
+<text x="237.0" y="448" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">GitLab (pull mirror)</text>
+<text x="237.0" y="472" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">MRs and approvals</text>
+<text x="237.0" y="492" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Jobs: publish_image, publish_chart,</text>
+<text x="237.0" y="512" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">deploy_release_staging (manual)</text>
+<rect x="60" y="580" width="300" height="90" rx="9" fill="#fff6e6" stroke="#b27c26" stroke-width="1.8"/>
+<svg x="74" y="605" width="40" height="40" viewBox="0 0 18 18" ><defs><linearGradient id="azure-virtual-machine-f34d9569-2bd0-4002-8f16-3d01d8106cb5" x1="8.88" y1="12.21" x2="8.88" y2="0.21" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0078d4" /><stop offset="0.82" stop-color="#5ea0ef" /></linearGradient><linearGradient id="azure-virtual-machine-bdb45a0b-eb58-4970-a60a-fb2ce314f866" x1="8.88" y1="16.84" x2="8.88" y2="12.21" gradientUnits="userSpaceOnUse"><stop offset="0.15" stop-color="#ccc" /><stop offset="1" stop-color="#707070" /></linearGradient></defs><rect x="-0.12" y="0.21" width="18" height="12" rx="0.6" fill="url(#azure-virtual-machine-f34d9569-2bd0-4002-8f16-3d01d8106cb5)" /><polygon points="11.88 4.46 11.88 7.95 8.88 9.71 8.88 6.21 11.88 4.46" fill="#50e6ff" /><polygon points="11.88 4.46 8.88 6.22 5.88 4.46 8.88 2.71 11.88 4.46" fill="#c3f1ff" /><polygon points="8.88 6.22 8.88 9.71 5.88 7.95 5.88 4.46 8.88 6.22" fill="#9cebff" /><polygon points="5.88 7.95 8.88 6.21 8.88 9.71 5.88 7.95" fill="#c3f1ff" /><polygon points="11.88 7.95 8.88 6.21 8.88 9.71 11.88 7.95" fill="#9cebff" /><path d="M12.49,15.84c-1.78-.28-1.85-1.56-1.85-3.63H7.11c0,2.07-.06,3.35-1.84,3.63a1,1,0,0,0-.89,1h9A1,1,0,0,0,12.49,15.84Z" fill="url(#azure-virtual-machine-bdb45a0b-eb58-4970-a60a-fb2ce314f866)" /></svg>
+<text x="237.0" y="608" font-size="15.5" font-weight="700" fill="#5c3d08" text-anchor="middle">Publisher runner VM</text>
+<text x="237.0" y="632" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Dedicated, started on demand</text>
+<text x="237.0" y="652" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Image copy ACR to Harbor by digest</text>
+<rect x="278.6" y="569" width="73.4" height="20" rx="10" fill="#ffffff" stroke="#b27c26" stroke-width="1.3"/>
+<text x="315.3" y="583" font-size="10.5" font-weight="700" fill="#b27c26" text-anchor="middle" letter-spacing="0.6">ON DEMAND</text>
+<rect x="60" y="720" width="300" height="84" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<svg x="74" y="742" width="40" height="40" viewBox="1.05 -1.95 359.41 361.66" xmlns:xlink="http://www.w3.org/1999/xlink"><defs><linearGradient id="harbor-linear-gradient" x1="264.79" x2="267.27" y1="952.39" y2="952.39" gradientTransform="matrix(30.43 0 0 -30.43 -7955.22 29285.75)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#60b932"/><stop offset=".28" stop-color="#60b932"/><stop offset="1" stop-color="#367c34"/></linearGradient><linearGradient id="harbor-linear-gradient-2" x1="263.77" x2="266.26" y1="955.65" y2="955.65" gradientTransform="matrix(27.21 0 0 -27.21 -7073.85 26169.41)" xlink:href="#harbor-linear-gradient"/><linearGradient id="harbor-linear-gradient-3" x1="263.28" x2="265.76" y1="953.74" y2="953.74" gradientTransform="matrix(25.75 0 0 -25.75 -6671.13 24812.23)" xlink:href="#harbor-linear-gradient"/><linearGradient id="harbor-linear-gradient-4" x1="263.77" x2="266.25" y1="953.2" y2="953.2" gradientTransform="matrix(27.1 0 0 -27.1 -7040.9 26102.49)" xlink:href="#harbor-linear-gradient"/><linearGradient id="harbor-linear-gradient-5" x1="262.73" x2="265.21" y1="954.34" y2="954.34" gradientTransform="matrix(24.4 0 0 -24.4 -6301.36 23521.97)" xlink:href="#harbor-linear-gradient"/><linearGradient id="harbor-linear-gradient-6" x1="272.14" x2="274.62" y1="955.15" y2="955.15" gradientTransform="scale(66.09 -66.09) rotate(36.52 1588.153 68.148)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4596d8"/><stop offset=".2" stop-color="#4596d8"/><stop offset="1" stop-color="#fff"/></linearGradient><linearGradient id="harbor-linear-gradient-7" x1="270.65" x2="273.13" y1="952.38" y2="952.38" gradientTransform="scale(77.8 -77.8) rotate(-11.54 -4587.209 1803.323)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4194d7"/><stop offset=".2" stop-color="#4194d7"/><stop offset="1" stop-color="#fff"/></linearGradient><linearGradient id="harbor-linear-gradient-8" x1="270.97" x2="273.45" y1="953.75" y2="953.75" gradientTransform="scale(71.35 -71.35) rotate(10.23 5477.37 -1024.602)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4194d7"/><stop offset=".33" stop-color="#4496d8"/><stop offset="1" stop-color="#fff"/></linearGradient><clipPath id="harbor-clip-path"><path d="M174.4 302.52l-68.65-30.26-3.83 43.21 75.5 23.98-3.02-36.93z" class="cls-1"/></clipPath><clipPath id="harbor-clip-path-2"><path d="M119.19 135.38h38.55v32.89h-9.15v-14a10.13 10.13 0 1 0-20.26 0v14h-9.15zm-7.7 72l57.2 25.21-3.94-48.24h7.49v-16.08h-5.55v-32.89h5.55v-9.45l-30.86-30.19v-2.12a2.91 2.91 0 0 0-5.82 0v2.12l-30.86 30.19v9.45h5.56v32.89h-5.56v16.12h8.82z" class="cls-1"/></clipPath><clipPath id="harbor-clip-path-3"><path d="M108.14 245.28l63.88 28.16-.96-11.73-61.96-27.3-.96 10.87z" class="cls-1"/></clipPath><clipPath id="harbor-clip-path-4"><path d="M106.46 264.21l67.23 29.63-.96-11.72-65.31-28.78-.96 10.87z" class="cls-1"/></clipPath><clipPath id="harbor-clip-path-5"><path d="M110.77 215.48l-.96 10.87 60.54 26.68-.95-11.72-58.63-25.83z" class="cls-1"/></clipPath><clipPath id="harbor-clip-path-6"><path d="M313.13 67.59a175.31 175.31 0 0 0-29.75-28.13c-1.57-1.17-3.18-2.3-4.79-3.42L256 59.5l-82.34 85.63 113.41-58.68 29.07-15c-1.01-1.31-1.98-2.62-3.01-3.86z" class="cls-1"/></clipPath><clipPath id="harbor-clip-path-7"><path d="M353.59 177.61c0-2-.14-4-.22-5.93l-32.21-2.31-147.47-10.58L318.36 209l30.41 10.55c.09-.36.19-.71.28-1.08a173.65 173.65 0 0 0 4.57-39.47v-1.37z" class="cls-1"/></clipPath><clipPath id="harbor-clip-path-8"><path d="M348.84 138.61a172.55 172.55 0 0 0-13.84-37.7l-30.94 9.94L175.92 152l142-4.83 32.5-1.11c-.5-2.48-.99-4.98-1.58-7.45z" class="cls-1"/></clipPath><style>.cls-1{fill:none}.cls-13{fill:#696566}</style></defs><g id="harbor-g12"><path id="harbor-path14" fill="#fff" d="M30.89 179a148.87 148.87 0 1 1 148.87 148.85A148.87 148.87 0 0 1 30.89 179"/><g id="harbor-g30" clip-path="url(#harbor-clip-path)"><g id="harbor-g32"><path id="harbor-path46" fill="url(#harbor-linear-gradient)" d="M174.4 302.52l-68.65-30.25-3.82 43.2 75.5 24-3-36.93"/></g></g><g id="harbor-g48" clip-path="url(#harbor-clip-path-2)"><g id="harbor-g50"><path id="harbor-path64" fill="url(#harbor-linear-gradient-2)" d="M119.19 135.38h38.55v32.89h-9.15v-14a10.13 10.13 0 1 0-20.26 0v14h-9.15zm-7.7 72l57.2 25.21-3.94-48.24h7.49v-16.08h-5.55v-32.89h5.55v-9.45l-30.86-30.19v-2.12a2.91 2.91 0 0 0-5.82 0v2.12l-30.86 30.19v9.45h5.56v32.89h-5.56v16.12h8.82l-2 23"/></g></g><g id="harbor-g66" clip-path="url(#harbor-clip-path-3)"><g id="harbor-g68"><path id="harbor-path82" fill="url(#harbor-linear-gradient-3)" d="M108.13 245.28L172 273.44l-1-11.72-62-27.31-1 10.87"/></g></g><g id="harbor-g84" clip-path="url(#harbor-clip-path-4)"><g id="harbor-g86"><path id="harbor-path100" fill="url(#harbor-linear-gradient-4)" d="M106.46 264.21l67.23 29.63-1-11.72-65.31-28.78-1 10.87"/></g></g><g id="harbor-g102" clip-path="url(#harbor-clip-path-5)"><g id="harbor-g104"><path id="harbor-path118" fill="url(#harbor-linear-gradient-5)" d="M110.77 215.48l-1 10.88L170.35 253l-1-11.72-58.62-25.83"/></g></g><path id="harbor-path120" d="M304.07 110.85l30.93-9.94c-.11-.22-.21-.45-.32-.66a174.41 174.41 0 0 0-18.55-28.83l-29.07 15a142.71 142.71 0 0 1 16.73 23.87c.1.17.18.35.27.53" class="cls-13"/><path id="harbor-path122" d="M321.15 169.37l32.21 2.31a172.86 172.86 0 0 0-3-25.59l-32.5 1.11a141 141 0 0 1 3.25 22.17" class="cls-13"/><path id="harbor-path124" d="M182 320.81c-78.2 0-141.83-63.62-141.83-141.82S103.82 37.16 182 37.16a140.93 140.93 0 0 1 76.3 22.34L280.85 36A172.86 172.86 0 0 0 182 5.11C86.15 5.11 8.15 83.11 8.15 179s78 173.85 173.85 173.85c81.9 0 150.69-57 169-133.32L320.62 209c-13.8 63.84-70.69 111.83-138.6 111.83" class="cls-13"/><g id="harbor-g126" clip-path="url(#harbor-clip-path-6)"><g id="harbor-g128"><path id="harbor-path142" fill="url(#harbor-linear-gradient-6)" d="M313.13 67.59a175.31 175.31 0 0 0-29.75-28.13c-1.57-1.17-3.18-2.3-4.79-3.42L256 59.5l-82.34 85.63 113.41-58.68 29.07-15c-1-1.27-2-2.58-3-3.82"/></g></g><g id="harbor-g144" clip-path="url(#harbor-clip-path-7)"><g id="harbor-g146"><path id="harbor-path160" fill="url(#harbor-linear-gradient-7)" d="M353.59 177.61c0-2-.14-4-.22-5.93l-32.21-2.31-147.47-10.58L318.36 209l30.41 10.55c.09-.36.19-.71.28-1.08a173.65 173.65 0 0 0 4.57-39.47v-1.37"/></g></g><g id="harbor-g162" clip-path="url(#harbor-clip-path-8)"><g id="harbor-g164"><path id="harbor-path178" fill="url(#harbor-linear-gradient-8)" d="M348.84 138.61a172.55 172.55 0 0 0-13.84-37.7l-30.94 9.94L175.92 152l142-4.83 32.5-1.11c-.48-2.51-1-5-1.56-7.48"/></g></g></g></svg>
+<text x="237.0" y="748" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Harbor</text>
+<text x="237.0" y="772" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Image copy and chart OCI</text>
+<text x="237.0" y="792" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Digests verified at indexing</text>
+<path d="M210,246 L210,290" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<text x="292" y="273" font-size="11" font-weight="400" fill="#466a8a" text-anchor="middle">image and digest evidence</text>
+<path d="M60,198 L44,198 L44,475 L60,475" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<text x="40" y="340" font-size="11" font-weight="400" fill="#466a8a" text-anchor="middle" transform="rotate(-90 40 340)">pull mirror</text>
+<path d="M360,332 L378,332 L378,625 L360,625" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<text x="374" y="578" font-size="11" font-weight="400" fill="#466a8a" text-anchor="middle" transform="rotate(-90 374 578)">pull by digest</text>
+<path d="M210,530 L210,580" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<text x="262" y="561" font-size="11" font-weight="400" fill="#466a8a" text-anchor="middle">publish jobs</text>
+<path d="M210,670 L210,720" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<text x="270" y="711" font-size="11" font-weight="400" fill="#466a8a" text-anchor="middle">copy by digest</text>
+<rect x="450" y="100" width="800" height="830" rx="14" fill="#f3f8fd" stroke="#9cc3e6" stroke-width="1.5"/>
+<svg x="466" y="106" width="32" height="32" viewBox="0 0 18 18" ><defs><linearGradient id="azure-kubernetes-service-b70c9cf1-bab8-47e0-bbdb-ce1cd664d268" x1="2.94" y1="3.74" x2="8.67" y2="3.74" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b77af4" /><stop offset="1" stop-color="#773adc" /></linearGradient><linearGradient id="azure-kubernetes-service-beb69953-bd96-4515-8843-ac12546af936" x1="9.13" y1="3.79" x2="14.85" y2="3.79" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b77af4" /><stop offset="1" stop-color="#773adc" /></linearGradient><linearGradient id="azure-kubernetes-service-a39c76e8-547e-4eb4-bc25-d81c0f8cda62" x1="0.01" y1="9.12" x2="5.73" y2="9.12" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b77af4" /><stop offset="1" stop-color="#773adc" /></linearGradient><linearGradient id="azure-kubernetes-service-f0a2a491-17dc-4bb8-bbfc-ee58a5cf47da" x1="6.18" y1="9.08" x2="11.9" y2="9.08" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b77af4" /><stop offset="1" stop-color="#773adc" /></linearGradient><linearGradient id="azure-kubernetes-service-efc6a56d-8585-417d-931a-1dac2114ccd0" x1="12.35" y1="9.13" x2="18.08" y2="9.13" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b77af4" /><stop offset="1" stop-color="#773adc" /></linearGradient><linearGradient id="azure-kubernetes-service-e399aa93-341f-4df2-9c02-603b82b484c2" x1="2.87" y1="14.56" x2="8.6" y2="14.56" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b77af4" /><stop offset="1" stop-color="#773adc" /></linearGradient><linearGradient id="azure-kubernetes-service-a152bba0-ba2b-483a-b8c1-0ae7de355990" x1="9.05" y1="14.6" x2="14.78" y2="14.6" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#b77af4" /><stop offset="1" stop-color="#773adc" /></linearGradient></defs><polygon points="5.8 1.22 2.94 1.75 2.94 5.65 5.8 6.26 8.67 5.11 8.67 2.2 5.8 1.22" fill="url(#azure-kubernetes-service-b70c9cf1-bab8-47e0-bbdb-ce1cd664d268)" /><path d="M5.91,6.2,8.53,5.14A.2.2,0,0,0,8.65,5V2.36a.21.21,0,0,0-.13-.18l-2.65-.9H5.75l-2.6.48A.2.2,0,0,0,3,1.94V5.47a.19.19,0,0,0,.15.19l2.63.55A.32.32,0,0,0,5.91,6.2Z" fill="none" /><path d="M2.94,1.75v3.9l2.89.61v-5Zm1.22,3.6-.81-.16v-3l.81-.13Zm1.26.23-.93-.15V2l.93-.16Z" fill="#341a6e" /><polygon points="11.99 1.27 9.13 1.8 9.13 5.7 11.99 6.31 14.85 5.15 14.85 2.25 11.99 1.27" fill="url(#azure-kubernetes-service-beb69953-bd96-4515-8843-ac12546af936)" /><path d="M9.13,1.8V5.7L12,6.31v-5Zm1.21,3.6-.81-.16v-3l.81-.13Zm1.26.23-.93-.15V2.05l.93-.17Z" fill="#341a6e" /><polygon points="2.87 6.6 0.01 7.13 0.01 11.03 2.87 11.64 5.74 10.49 5.74 7.58 2.87 6.6" fill="url(#azure-kubernetes-service-a39c76e8-547e-4eb4-bc25-d81c0f8cda62)" /><path d="M0,7.13V11l2.89.61v-5Zm1.21,3.61-.81-.17v-3l.81-.14ZM2.48,11l-.93-.15V7.38l.93-.16Z" fill="#341a6e" /><polygon points="9.04 6.56 6.18 7.09 6.18 10.99 9.04 11.61 11.9 10.45 11.9 7.54 9.04 6.56" fill="url(#azure-kubernetes-service-f0a2a491-17dc-4bb8-bbfc-ee58a5cf47da)" /><path d="M6.18,7.09V11l2.88.61v-5ZM7.39,10.7l-.81-.17v-3l.81-.14Zm1.26.22-.93-.15V7.34l.93-.16Z" fill="#341a6e" /><polygon points="15.21 6.61 12.35 7.14 12.35 11.04 15.21 11.65 18.08 10.5 18.08 7.59 15.21 6.61" fill="url(#azure-kubernetes-service-efc6a56d-8585-417d-931a-1dac2114ccd0)" /><path d="M12.35,7.14V11l2.89.61v-5Zm1.22,3.61-.81-.17v-3l.81-.14Zm1.26.22-.93-.15V7.39l.93-.16Z" fill="#341a6e" /><polygon points="5.73 12.04 2.87 12.56 2.87 16.46 5.73 17.08 8.6 15.92 8.6 13.02 5.73 12.04" fill="url(#azure-kubernetes-service-e399aa93-341f-4df2-9c02-603b82b484c2)" /><path d="M5.84,17,8.45,16a.18.18,0,0,0,.12-.18v-2.6A.2.2,0,0,0,8.44,13L5.8,12.1a.17.17,0,0,0-.12,0l-2.6.47a.19.19,0,0,0-.16.19v3.54a.19.19,0,0,0,.15.19L5.7,17A.23.23,0,0,0,5.84,17Z" fill="none" /><path d="M2.87,12.56v3.9l2.89.62V12Zm1.22,3.61L3.28,16V13l.81-.14Zm1.26.23-.93-.15V12.81l.93-.16Z" fill="#341a6e" /><polygon points="11.91 12.08 9.05 12.61 9.05 16.51 11.91 17.12 14.78 15.97 14.78 13.06 11.91 12.08" fill="url(#azure-kubernetes-service-a152bba0-ba2b-483a-b8c1-0ae7de355990)" /><path d="M9.05,12.61v3.9l2.89.61v-5Zm1.22,3.61-.81-.17v-3l.81-.14Zm1.26.22-.93-.15V12.86l.93-.16Z" fill="#341a6e" /></svg>
+<text x="508" y="128" font-size="13" font-weight="700" fill="#475569" text-anchor="start" letter-spacing="1.2">AZURE KUBERNETES SERVICE - gitops-staging (Helm, no cluster write access)</text>
+<rect x="480" y="150" width="340" height="110" rx="9" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="650.0" y="178" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">Event worker</text>
+<text x="650.0" y="202" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Inbox, audit ledger, LangGraph checkpoints</text>
+<text x="650.0" y="222" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Dispatch by event kind</text>
+<rect x="860" y="150" width="360" height="110" rx="9" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="1040.0" y="178" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">FastAPI API and console</text>
+<text x="1040.0" y="202" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Webhooks, queries, bundles, rollback</text>
+<text x="1040.0" y="222" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Entra sign-in, CSRF, verified approver</text>
+<rect x="480" y="300" width="180" height="96" rx="9" fill="#fff6e6" stroke="#b27c26" stroke-width="1.8"/>
+<text x="570.0" y="328" font-size="15.5" font-weight="700" fill="#5c3d08" text-anchor="middle">GitLab poller</text>
+<text x="570.0" y="352" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">MRs, tags, jobs</text>
+<text x="570.0" y="372" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Instead of webhooks</text>
+<rect x="585.2" y="289" width="66.8" height="20" rx="10" fill="#ffffff" stroke="#b27c26" stroke-width="1.3"/>
+<text x="618.6" y="303" font-size="10.5" font-weight="700" fill="#b27c26" text-anchor="middle" letter-spacing="0.6">OPTIONAL</text>
+<rect x="680" y="300" width="240" height="96" rx="9" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="800.0" y="328" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">Routing agent</text>
+<text x="800.0" y="352" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">MR diff against rules</text>
+<text x="800.0" y="372" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Advisory, not a merge gate</text>
+<rect x="950" y="300" width="270" height="96" rx="9" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="1085.0" y="328" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">Query agent</text>
+<text x="1085.0" y="352" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Deterministic evidence trace</text>
+<text x="1085.0" y="372" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Model only classifies keywords</text>
+<rect x="480" y="450" width="320" height="120" rx="9" fill="#e6f6ec" stroke="#2f855a" stroke-width="1.8"/>
+<text x="640.0" y="478" font-size="15.5" font-weight="700" fill="#14532d" text-anchor="middle">Traceability indexer</text>
+<text x="640.0" y="502" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Verifies jobs, commits, Harbor digests</text>
+<text x="640.0" y="522" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">MRs and approvals, images, charts</text>
+<text x="640.0" y="542" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Deployment evidence and claims</text>
+<rect x="738.4" y="439" width="53.599999999999994" height="20" rx="10" fill="#ffffff" stroke="#2f855a" stroke-width="1.3"/>
+<text x="765.2" y="453" font-size="10.5" font-weight="700" fill="#2f855a" text-anchor="middle" letter-spacing="0.6">OPT-IN</text>
+<rect x="840" y="450" width="380" height="120" rx="9" fill="#fff6e6" stroke="#b27c26" stroke-width="1.8"/>
+<text x="1030.0" y="478" font-size="15.5" font-weight="700" fill="#5c3d08" text-anchor="middle">Release bundles and rollback</text>
+<text x="1030.0" y="502" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Approved snapshots with fingerprint</text>
+<text x="1030.0" y="522" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Human approval in the console</text>
+<text x="1030.0" y="542" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Draft rollback MR only</text>
+<rect x="1158.4" y="439" width="53.599999999999994" height="20" rx="10" fill="#ffffff" stroke="#b27c26" stroke-width="1.3"/>
+<text x="1185.2" y="453" font-size="10.5" font-weight="700" fill="#b27c26" text-anchor="middle" letter-spacing="0.6">OPT-IN</text>
+<rect x="480" y="620" width="320" height="96" rx="9" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.8" stroke-dasharray="7 5"/>
+<text x="640.0" y="648" font-size="15.5" font-weight="700" fill="#475569" text-anchor="middle">Preflight and promotion</text>
+<text x="640.0" y="672" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Helm render CLI, wave policy helper</text>
+<text x="640.0" y="692" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">CI only, not wired to the worker</text>
+<rect x="718.6" y="609" width="73.4" height="20" rx="10" fill="#ffffff" stroke="#94a3b8" stroke-width="1.3"/>
+<text x="755.3" y="623" font-size="10.5" font-weight="700" fill="#94a3b8" text-anchor="middle" letter-spacing="0.6">NOT WIRED</text>
+<rect x="840" y="620" width="380" height="96" rx="9" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="1030.0" y="648" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">Reconciliation agent</text>
+<text x="1030.0" y="672" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Deploy CSV against Argo CD state</text>
+<text x="1030.0" y="692" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Revision and runtime image claims</text>
+<rect x="480" y="780" width="740" height="110" rx="9" fill="#e6f6ec" stroke="#2f855a" stroke-width="1.8"/>
+<svg x="494" y="815" width="40" height="40" viewBox="0 0 24 24" ><g fill="#4169E1"><path d="M23.5594 14.7228a.5269.5269 0 0 0-.0563-.1191c-.139-.2632-.4768-.3418-1.0074-.2321-1.6533.3411-2.2935.1312-2.5256-.0191 1.342-2.0482 2.445-4.522 3.0411-6.8297.2714-1.0507.7982-3.5237.1222-4.7316a1.5641 1.5641 0 0 0-.1509-.235C21.6931.9086 19.8007.0248 17.5099.0005c-1.4947-.0158-2.7705.3461-3.1161.4794a9.449 9.449 0 0 0-.5159-.0816 8.044 8.044 0 0 0-1.3114-.1278c-1.1822-.0184-2.2038.2642-3.0498.8406-.8573-.3211-4.7888-1.645-7.2219.0788C.9359 2.1526.3086 3.8733.4302 6.3043c.0409.818.5069 3.334 1.2423 5.7436.4598 1.5065.9387 2.7019 1.4334 3.582.553.9942 1.1259 1.5933 1.7143 1.7895.4474.1491 1.1327.1441 1.8581-.7279.8012-.9635 1.5903-1.8258 1.9446-2.2069.4351.2355.9064.3625 1.39.3772a.0569.0569 0 0 0 .0004.0041 11.0312 11.0312 0 0 0-.2472.3054c-.3389.4302-.4094.5197-1.5002.7443-.3102.064-1.1344.2339-1.1464.8115-.0025.1224.0329.2309.0919.3268.2269.4231.9216.6097 1.015.6331 1.3345.3335 2.5044.092 3.3714-.6787-.017 2.231.0775 4.4174.3454 5.0874.2212.5529.7618 1.9045 2.4692 1.9043.2505 0 .5263-.0291.8296-.0941 1.7819-.3821 2.5557-1.1696 2.855-2.9059.1503-.8707.4016-2.8753.5388-4.1012.0169-.0703.0357-.1207.057-.1362.0007-.0005.0697-.0471.4272.0307a.3673.3673 0 0 0 .0443.0068l.2539.0223.0149.001c.8468.0384 1.9114-.1426 2.5312-.4308.6438-.2988 1.8057-1.0323 1.5951-1.6698zM2.371 11.8765c-.7435-2.4358-1.1779-4.8851-1.2123-5.5719-.1086-2.1714.4171-3.6829 1.5623-4.4927 1.8367-1.2986 4.8398-.5408 6.108-.13-.0032.0032-.0066.0061-.0098.0094-2.0238 2.044-1.9758 5.536-1.9708 5.7495-.0002.0823.0066.1989.0162.3593.0348.5873.0996 1.6804-.0735 2.9184-.1609 1.1504.1937 2.2764.9728 3.0892.0806.0841.1648.1631.2518.2374-.3468.3714-1.1004 1.1926-1.9025 2.1576-.5677.6825-.9597.5517-1.0886.5087-.3919-.1307-.813-.5871-1.2381-1.3223-.4796-.839-.9635-2.0317-1.4155-3.5126zm6.0072 5.0871c-.1711-.0428-.3271-.1132-.4322-.1772.0889-.0394.2374-.0902.4833-.1409 1.2833-.2641 1.4815-.4506 1.9143-1.0002.0992-.126.2116-.2687.3673-.4426a.3549.3549 0 0 0 .0737-.1298c.1708-.1513.2724-.1099.4369-.0417.156.0646.3078.26.3695.4752.0291.1016.0619.2945-.0452.4444-.9043 1.2658-2.2216 1.2494-3.1676 1.0128zm2.094-3.988-.0525.141c-.133.3566-.2567.6881-.3334 1.003-.6674-.0021-1.3168-.2872-1.8105-.8024-.6279-.6551-.9131-1.5664-.7825-2.5004.1828-1.3079.1153-2.4468.079-3.0586-.005-.0857-.0095-.1607-.0122-.2199.2957-.2621 1.6659-.9962 2.6429-.7724.4459.1022.7176.4057.8305.928.5846 2.7038.0774 3.8307-.3302 4.7363-.084.1866-.1633.3629-.2311.5454zm7.3637 4.5725c-.0169.1768-.0358.376-.0618.5959l-.146.4383a.3547.3547 0 0 0-.0182.1077c-.0059.4747-.054.6489-.115.8693-.0634.2292-.1353.4891-.1794 1.0575-.11 1.4143-.8782 2.2267-2.4172 2.5565-1.5155.3251-1.7843-.4968-2.0212-1.2217a6.5824 6.5824 0 0 0-.0769-.2266c-.2154-.5858-.1911-1.4119-.1574-2.5551.0165-.5612-.0249-1.9013-.3302-2.6462.0044-.2932.0106-.5909.019-.8918a.3529.3529 0 0 0-.0153-.1126 1.4927 1.4927 0 0 0-.0439-.208c-.1226-.4283-.4213-.7866-.7797-.9351-.1424-.059-.4038-.1672-.7178-.0869.067-.276.1831-.5875.309-.9249l.0529-.142c.0595-.16.134-.3257.213-.5012.4265-.9476 1.0106-2.2453.3766-5.1772-.2374-1.0981-1.0304-1.6343-2.2324-1.5098-.7207.0746-1.3799.3654-1.7088.5321a5.6716 5.6716 0 0 0-.1958.1041c.0918-1.1064.4386-3.1741 1.7357-4.4823a4.0306 4.0306 0 0 1 .3033-.276.3532.3532 0 0 0 .1447-.0644c.7524-.5706 1.6945-.8506 2.802-.8325.4091.0067.8017.0339 1.1742.081 1.939.3544 3.2439 1.4468 4.0359 2.3827.8143.9623 1.2552 1.9315 1.4312 2.4543-1.3232-.1346-2.2234.1268-2.6797.779-.9926 1.4189.543 4.1729 1.2811 5.4964.1353.2426.2522.4522.2889.5413.2403.5825.5515.9713.7787 1.2552.0696.087.1372.1714.1885.245-.4008.1155-1.1208.3825-1.0552 1.717-.0123.1563-.0423.4469-.0834.8148-.0461.2077-.0702.4603-.0994.7662zm.8905-1.6211c-.0405-.8316.2691-.9185.5967-1.0105a2.8566 2.8566 0 0 0 .135-.0406 1.202 1.202 0 0 0 .1342.103c.5703.3765 1.5823.4213 3.0068.1344-.2016.1769-.5189.3994-.9533.6011-.4098.1903-1.0957.333-1.7473.3636-.7197.0336-1.0859-.0807-1.1721-.151zm.5695-9.2712c-.0059.3508-.0542.6692-.1054 1.0017-.055.3576-.112.7274-.1264 1.1762-.0142.4368.0404.8909.0932 1.3301.1066.887.216 1.8003-.2075 2.7014a3.5272 3.5272 0 0 1-.1876-.3856c-.0527-.1276-.1669-.3326-.3251-.6162-.6156-1.1041-2.0574-3.6896-1.3193-4.7446.3795-.5427 1.3408-.5661 2.1781-.463zm.2284 7.0137a12.3762 12.3762 0 0 0-.0853-.1074l-.0355-.0444c.7262-1.1995.5842-2.3862.4578-3.4385-.0519-.4318-.1009-.8396-.0885-1.2226.0129-.4061.0666-.7543.1185-1.0911.0639-.415.1288-.8443.1109-1.3505.0134-.0531.0188-.1158.0118-.1902-.0457-.4855-.5999-1.938-1.7294-3.253-.6076-.7073-1.4896-1.4972-2.6889-2.0395.5251-.1066 1.2328-.2035 2.0244-.1859 2.0515.0456 3.6746.8135 4.8242 2.2824a.908.908 0 0 1 .0667.1002c.7231 1.3556-.2762 6.2751-2.9867 10.5405zm-8.8166-6.1162c-.025.1794-.3089.4225-.6211.4225a.5821.5821 0 0 1-.0809-.0056c-.1873-.026-.3765-.144-.5059-.3156-.0458-.0605-.1203-.178-.1055-.2844.0055-.0401.0261-.0985.0925-.1488.1182-.0894.3518-.1226.6096-.0867.3163.0441.6426.1938.6113.4186zm7.9305-.4114c.0111.0792-.049.201-.1531.3102-.0683.0717-.212.1961-.4079.2232a.5456.5456 0 0 1-.075.0052c-.2935 0-.5414-.2344-.5607-.3717-.024-.1765.2641-.3106.5611-.352.297-.0414.6111.0088.6356.1851z"/></g></svg>
+<text x="877.0" y="808" font-size="15.5" font-weight="700" fill="#14532d" text-anchor="middle">PostgreSQL</text>
+<text x="877.0" y="832" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Inbox, audit ledger, checkpoints</text>
+<text x="877.0" y="852" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">MRs and approvals, image and chart builds, bundles, deployments and claims</text>
+<text x="877.0" y="872" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Staging: in-cluster, test-only instance</text>
+<path d="M670.4,260 L670,450" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<path d="M786,260 L786,285 L800,285 L800,300" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<path d="M968,260 L1031,300" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<path d="M480,205 L466,205 L466,835 L480,835" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<text x="462" y="742" font-size="11" font-weight="400" fill="#466a8a" text-anchor="middle" transform="rotate(-90 462 742)">events and evidence</text>
+<path d="M480,510 L466,510" fill="none" stroke="#466a8a" stroke-width="2" stroke-linejoin="round"/>
+<path d="M1220,375 L1236,375 L1236,835 L1220,835" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<text x="1244" y="600" font-size="11" font-weight="400" fill="#466a8a" text-anchor="middle" transform="rotate(-90 1244 600)">queries and bundles</text>
+<path d="M1220,510 L1236,510" fill="none" stroke="#466a8a" stroke-width="2" stroke-linejoin="round"/>
+<path d="M1220,668 L1236,668" fill="none" stroke="#466a8a" stroke-width="2" stroke-linejoin="round"/>
+<path d="M360,455 L420,455 L420,348 L480,348" fill="none" stroke="#b27c26" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow-optional)" stroke-linejoin="round"/>
+<path d="M360,762 L408,762 L408,545 L480,545" fill="none" stroke="#b27c26" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow-optional)" stroke-linejoin="round"/>
+<rect x="1280" y="100" width="450" height="830" rx="14" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="1300" y="128" font-size="13" font-weight="700" fill="#475569" text-anchor="start" letter-spacing="1.2">OPERATORS, IDENTITY AND OBSERVED ENVIRONMENT</text>
+<rect x="1310" y="150" width="390" height="84" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<svg x="1324" y="172" width="40" height="40" viewBox="0 0 18 18" ><defs><linearGradient id="azure-users-be92901b-ec33-4c65-adf1-9b0eed06d677" x1="9" y1="6.88" x2="9" y2="20.45" gradientUnits="userSpaceOnUse"><stop offset="0.22" stop-color="#32d4f5" /><stop offset="1" stop-color="#198ab3" /></linearGradient><linearGradient id="azure-users-b46fc246-25d8-4398-8779-1042e8cacae7" x1="8.61" y1="-0.4" x2="9.6" y2="11.92" gradientUnits="userSpaceOnUse"><stop offset="0.22" stop-color="#32d4f5" /><stop offset="1" stop-color="#198ab3" /></linearGradient></defs><path d="M15.72,18a1.45,1.45,0,0,0,1.45-1.45.47.47,0,0,0,0-.17C16.59,11.81,14,8.09,9,8.09S1.34,11.24.83,16.39A1.46,1.46,0,0,0,2.14,18H15.72Z" fill="url(#azure-users-be92901b-ec33-4c65-adf1-9b0eed06d677)" /><path d="M9,9.17a4.59,4.59,0,0,1-2.48-.73L9,14.86l2.44-6.38A4.53,4.53,0,0,1,9,9.17Z" fill="#fff" opacity="0.8" /><circle cx="9.01" cy="4.58" r="4.58" fill="url(#azure-users-b46fc246-25d8-4398-8779-1042e8cacae7)" /></svg>
+<text x="1532.0" y="178" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Release operator</text>
+<text x="1532.0" y="202" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Queries, reviews and approves bundles</text>
+<text x="1532.0" y="222" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Reads evidence in the console</text>
+<rect x="1310" y="262" width="390" height="70" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.8"/>
+<svg x="1324" y="277" width="40" height="40" viewBox="0 0 18 18" >
+  <path d="m3.802,14.032c.388.242,1.033.511,1.715.511.621,0,1.198-.18,1.676-.487,0,0,.001,0,.002-.001l1.805-1.128v4.073c-.286,0-.574-.078-.824-.234l-4.374-2.734Z" fill="#225086"/>
+  <path d="m7.853,1.507L.353,9.967c-.579.654-.428,1.642.323,2.111,0,0,2.776,1.735,3.126,1.954.388.242,1.033.511,1.715.511.621,0,1.198-.18,1.676-.487,0,0,.001,0,.002-.001l1.805-1.128-4.364-2.728,4.365-4.924V1s0,0,0,0c-.424,0-.847.169-1.147.507Z" fill="#6df"/>
+  <polygon points="4.636 10.199 4.688 10.231 9 12.927 9.001 12.927 9.001 12.927 9.001 5.276 9 5.275 4.636 10.199" fill="#cbf8ff"/>
+  <path d="m17.324,12.078c.751-.469.902-1.457.323-2.111l-4.921-5.551c-.397-.185-.842-.291-1.313-.291-.925,0-1.752.399-2.302,1.026l-.109.123h0s4.364,4.924,4.364,4.924h0s0,0,0,0l-4.365,2.728v4.073c.287,0,.573-.078.823-.234l7.5-4.688Z" fill="#074793"/>
+  <path d="m9.001,1v4.275s.109-.123.109-.123c.55-.627,1.377-1.026,2.302-1.026.472,0,.916.107,1.313.291l-2.579-2.909c-.299-.338-.723-.507-1.146-.507Z" fill="#0294e4"/>
+  <polygon points="13.365 10.199 13.365 10.199 13.365 10.199 9.001 5.276 9.001 12.926 13.365 10.199" fill="#96bcc2"/>
+</svg>
+<text x="1532.0" y="290" font-size="15.5" font-weight="700" fill="#1e1b4b" text-anchor="middle">Microsoft Entra ID</text>
+<text x="1532.0" y="314" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Sign-in and approver identity</text>
+<rect x="1310" y="360" width="390" height="84" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.8"/>
+<svg x="1324" y="382" width="40" height="40" viewBox="0 0 18 18" ><defs><radialGradient id="azure-openai-uuid-2a7407aa-b787-48dd-a96a-0d81ab6e93bb" cx="-67.981" cy="793.199" r=".45" gradientTransform="translate(-17939.03 20368.029) rotate(45) scale(25.091 -34.149)" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#83b9f9" /><stop offset="1" stop-color="#0078d4" /></radialGradient></defs><path d="m0,2.7v12.6c0,1.491,1.209,2.7,2.7,2.7h12.6c1.491,0,2.7-1.209,2.7-2.7V2.7c0-1.491-1.209-2.7-2.7-2.7H2.7C1.209,0,0,1.209,0,2.7ZM10.8,0v3.6c0,3.976,3.224,7.2,7.2,7.2h-3.6c-3.976,0-7.199,3.222-7.2,7.198v-3.598c0-3.976-3.224-7.2-7.2-7.2h3.6c3.976,0,7.2-3.224,7.2-7.2Z" fill="url(#azure-openai-uuid-2a7407aa-b787-48dd-a96a-0d81ab6e93bb)" stroke-width="0" /></svg>
+<text x="1532.0" y="388" font-size="15.5" font-weight="700" fill="#1e1b4b" text-anchor="middle">Azure OpenAI</text>
+<text x="1532.0" y="412" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Intent label from generic keywords</text>
+<text x="1532.0" y="432" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Never sees selectors or source</text>
+<rect x="1310" y="472" width="390" height="70" rx="9" fill="#eef2ff" stroke="#4f46e5" stroke-width="1.8"/>
+<svg x="1324" y="487" width="40" height="40" viewBox="0 0 18 18" ><defs><radialGradient id="azure-key-vault-fb114c93-7c16-4540-899a-0796041629e6" cx="9" cy="9" r="8.5" gradientUnits="userSpaceOnUse"><stop offset="0.18" stop-color="#5ea0ef" /><stop offset="0.56" stop-color="#5c9fee" /><stop offset="0.69" stop-color="#559ced" /><stop offset="0.78" stop-color="#4a97e9" /><stop offset="0.86" stop-color="#3990e4" /><stop offset="0.93" stop-color="#2387de" /><stop offset="0.99" stop-color="#087bd6" /><stop offset="1" stop-color="#0078d4" /></radialGradient><radialGradient id="azure-key-vault-ec478bd3-5b38-4e7f-b661-11f355578bff" cx="38.95" cy="182.07" r="9.88" gradientTransform="translate(-28.71 -163.24) scale(0.94 0.94)" gradientUnits="userSpaceOnUse"><stop offset="0.27" stop-color="#ffd70f" /><stop offset="0.49" stop-color="#ffcb12" /><stop offset="0.88" stop-color="#feac19" /><stop offset="1" stop-color="#fea11b" /></radialGradient></defs><path id="azure-key-vault-aacf8311-a317-400f-b613-74bd00da5ce3" d="M9,.5A8.5,8.5,0,1,0,17.5,9,8.51,8.51,0,0,0,9,.5ZM9,16.34A7.34,7.34,0,1,1,16.34,9,7.34,7.34,0,0,1,9,16.34Z" fill="url(#azure-key-vault-fb114c93-7c16-4540-899a-0796041629e6)" /><circle cx="9" cy="9" r="7.34" fill="#fff" /><g><path id="azure-key-vault-bd983c41-db73-40ec-a4f4-da1213fc9924" d="M13.44,7.33a1.84,1.84,0,0,0,0-2.59h0L10.29,1.58a1.83,1.83,0,0,0-2.58,0h0L4.56,4.74a1.84,1.84,0,0,0,0,2.59L7.18,10a.51.51,0,0,1,.15.36v4.88a.63.63,0,0,0,.18.44l1.2,1.2a.41.41,0,0,0,.58,0l1.16-1.16h0l.68-.68a.25.25,0,0,0,0-.34l-.49-.49a.27.27,0,0,1,0-.37l.49-.49a.25.25,0,0,0,0-.34l-.49-.49a.27.27,0,0,1,0-.37l.49-.49a.25.25,0,0,0,0-.34l-.68-.69v-.25ZM9,2.35A1,1,0,0,1,9,4.42,1,1,0,1,1,9,2.35Z" fill="url(#azure-key-vault-ec478bd3-5b38-4e7f-b661-11f355578bff)" /><path id="azure-key-vault-ad2e7e44-9bfd-4775-8bf4-8ef26a544921" d="M8.18,15.3h0a.23.23,0,0,0,.38-.17v-4a.24.24,0,0,0-.11-.2h0a.22.22,0,0,0-.34.2v4A.28.28,0,0,0,8.18,15.3Z" fill="#ff9300" opacity="0.75" /><rect id="azure-key-vault-a996fbff-3936-4b24-b407-369336c143ba" x="6.48" y="5.79" width="5.17" height="0.61" rx="0.28" fill="#ff9300" opacity="0.75" /><rect id="azure-key-vault-bb12d31c-3352-4a18-87dd-a169a4a8721d" x="6.48" y="6.78" width="5.17" height="0.61" rx="0.28" fill="#ff9300" opacity="0.75" /></g></svg>
+<text x="1532.0" y="500" font-size="15.5" font-weight="700" fill="#1e1b4b" text-anchor="middle">Azure Key Vault</text>
+<text x="1532.0" y="524" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">GitLab, Harbor and Argo CD secrets via CSI mount</text>
+<rect x="1310" y="620" width="390" height="96" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<svg x="1324" y="648" width="40" height="40" viewBox="0 0 581 747" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <path id="argo-cd-a" fill="#fff" d="M336.76 437.61c0 28.31-18.83 43.36-49.29 43.36-30.45 0-47.2-17.84-47.2-43.36 0 0 16.75 23.65 47.2 23.65 30.46 0 49.3-23.65 49.3-23.65Z"/>
+  <path fill="#E2F5FC" d="M290.5 547.98c148.47 0 268.84-120.45 268.84-269.04 0-148.58-120.37-269.03-268.84-269.03-148.47 0-268.84 120.45-268.84 269.03 0 148.59 120.37 269.04 268.84 269.04Z"/>
+  <path fill="#CDECF6" d="M290.5 504.04c121.36 0 219.74-98.45 219.74-219.9S411.86 64.24 290.5 64.24c-121.36 0-219.74 98.45-219.74 219.9s98.38 219.9 219.74 219.9Z"/>
+  <path fill="#fff" d="M208.31 91.51a12.98 12.98 0 1 0 0-25.96 12.98 12.98 0 0 0 0 25.96Zm-96.57 325.82a4.5 4.5 0 1 0 7.08-5.54c-87.8-112.21-37.15-257.65 62.5-314.74a4.5 4.5 0 0 0-4.47-7.8C73.23 148.6 20.03 300.12 111.74 417.33Z"/>
+  <path fill="#B5D2F3" d="M19.26 225.54a3.5 3.5 0 1 0-7 0h7Zm-7 105.38a3.5 3.5 0 1 0 7 0h-7Zm555.07-105.88a3.5 3.5 0 1 0-7 0h7Zm-7 105.38a3.5 3.5 0 1 0 7 0h-7ZM289.79 555.97c153.28 0 277.54-124.35 277.54-277.73h-7c0 149.52-121.13 270.73-270.54 270.73v7Zm277.54-277.73C567.33 124.84 443.07.5 289.79.5v7c149.41 0 270.54 121.21 270.54 270.74h7ZM289.79.5C136.51.5 12.26 124.85 12.26 278.24h7C19.26 128.7 140.38 7.5 289.79 7.5v-7ZM12.26 278.24c0 153.38 124.25 277.73 277.53 277.73v-7c-149.4 0-270.53-121.2-270.53-270.73h-7Zm0-52.7v105.38h7V225.54h-7Zm548.07-.5v105.38h7V225.04h-7Z"/>
+  <path fill="#B5D2F3" d="M21.66 225.73a10.84 10.84 0 1 0-21.66 0v106.43a10.84 10.84 0 1 0 21.66 0V225.73Zm559.34 0a10.84 10.84 0 1 0-21.66 0v106.43a10.84 10.84 0 1 0 21.66 0V225.73Z"/>
+  <path fill="#FE733E" d="M171.17 687.76c12.53-5.1 9.98-10.2 9.98-12.74l-6.1-92.55-5.37-46.3-8.12-289.07c0-68.6 50.73-132.72 127.3-132.72s130.76 61.71 130.88 132.77c-2.2 137.24-5.9 189.47-11.07 288.02-.63 13.47-2.38 33.86-2.96 46.32-2.88 61.66-6.14 91.87-6.14 93.53 0 2.55-2.54 7.64 9.98 12.74 12.52 5.1 41.46 11.71 41.46 13.33 0 1.6-48.89 0-48.89 0-28.02 0-28.02-20.98-28.02-26.07 0-5.1-7.64-92.6-7.64-92.6l-2.55 112.99c0 5.1 2.55 12.74 20.38 17.84 0 0 38.91 5.89 38.91 8.01 0 2.13-46.55 0-46.55 0-35.45 0-35.45-20.75-35.45-20.75l-7.64-92.6S331 700.5 331 713.24c0 9.99 1.73 17.63 29.54 22.73 13.43 3.73 40.54 8.35 40.54 10.2 0 1.85-61.86 0-61.86 0-33.11-2.55-36.24-25.5-36.24-25.5l-12.55-46.14-12.5 46.15s-5.09 22.94-38.2 25.49c0 0-56.17 1.85-56.17 0s22.5-5.99 36.81-10.2c19.36-5.69 29.55-12.74 29.55-22.73 0-12.74-2.55-105.35-2.55-105.35l-7.64 92.6s0 22.74-35.45 22.74c0 0-50.5.15-50.5-1.98 0-2.12 42.64-8 42.64-8 17.83-5.1 20.38-12.75 20.38-17.85l-2.55-113s-7.64 87.5-7.64 92.6c0 5.1 0 28.05-28.02 28.05 0 0-47.13-2.33-47.13-3.95 0-1.6 27.18-6.25 39.7-11.35Z"/>
+  <path fill="#FE6446" d="M169.68 536.16s-5.23 12.8-17.05 19.7c-11.81 6.9-25.51 9.14-38.4 10.84 0 0 17.72 8.87 39.39 6.9 13.58-1.1 19.28 2.36 21.42 8.87l-5.36-46.3Zm238.99-.99s7.63 12.8 19.45 19.7c11.82 6.9 25.51 9.15 38.4 10.85 0 0-17.72 8.87-39.38 6.9-13.58-1.1-19.29 2.35-21.43 8.87l2.96-46.32Z"/>
+  <path fill="#FE6446" d="m408.81 533 .99-16.02c-62.56 29.54-120.7 26.43-120.7 26.43s-58.49 2.45-119.92-26.57l.4 15.57s43.82 26.94 119.52 26.94c75.7 0 119.71-26.35 119.71-26.35Z" opacity=".3"/>
+  <path fill="#FEA777" d="M238.78 194.25a17.84 17.84 0 1 0-.01-35.67 17.84 17.84 0 0 0 .01 35.67Z" opacity=".5"/>
+  <path fill="#FE6B3C" d="M419.5 249.06s1.88-22.34-7.88-48.94c-26.77-73.01-92.56-87.71-128.02-85.64 0 0 50.28 23.76 52.61 99.8 1.06 33.72 1.06 34.78 1.06 34.78h82.23Z"/>
+  <use xlink:href="#argo-cd-a"/>
+  <use xlink:href="#argo-cd-a"/>
+  <path fill="#fff" d="M336.76 437.61c0 28.31-11.39 72.92-49.29 72.92s-47.2-47.4-47.2-72.92c0 0 0 43.36 47.2 43.36 51.62 0 49.3-43.36 49.3-43.36Z"/>
+  <path fill="#070909" d="M336.76 437.61c0 28.31-11.39 72.92-49.29 72.92s-47.2-47.4-47.2-72.92c0 0 0 43.36 47.2 43.36 51.62 0 49.3-43.36 49.3-43.36Z"/>
+  <path fill="#FE6446" d="M197.93 394.25a77.82 77.82 0 0 0 77.8-77.85c0-43-34.83-77.85-77.8-77.85a77.82 77.82 0 0 0-77.8 77.85c0 43 34.84 77.85 77.8 77.85Z"/>
+  <path fill="#fff" d="M197.73 378.32a60.94 60.94 0 0 0 60.92-60.96 60.94 60.94 0 0 0-60.92-60.97 60.94 60.94 0 0 0-60.92 60.97 60.94 60.94 0 0 0 60.92 60.96Z"/>
+  <path fill="#090B0B" d="M195.96 325.27a18.72 18.72 0 1 0-.01-37.44 18.72 18.72 0 0 0 .01 37.44Z"/>
+  <path fill="#FE6446" d="M381.1 394.25a77.82 77.82 0 0 0 77.79-77.85c0-43-34.83-77.85-77.8-77.85a77.82 77.82 0 0 0-77.79 77.85c0 43 34.83 77.85 77.8 77.85Z"/>
+  <path fill="#fff" d="M378 378.21a60.94 60.94 0 0 0 60.93-60.96A60.94 60.94 0 0 0 378 256.29a60.94 60.94 0 0 0-60.92 60.96A60.94 60.94 0 0 0 378 378.21Z"/>
+  <path fill="#090B0B" d="M379.13 325.27a18.72 18.72 0 1 0-.02-37.44 18.72 18.72 0 0 0 .01 37.44Z"/>
+</svg>
+<text x="1532.0" y="648" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Argo CD (read-only reader)</text>
+<text x="1532.0" y="672" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Application helix-staging</text>
+<text x="1532.0" y="692" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Config revision and resource tree</text>
+<rect x="1310" y="770" width="390" height="100" rx="9" fill="#f1f5f9" stroke="#64748b" stroke-width="1.8"/>
+<svg x="1324" y="800" width="40" height="40" viewBox="0 0 18.035334 17.500378" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:svg="http://www.w3.org/2000/svg" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape">
+  <defs
+     id="kubernetes-pod-defs13820" />
+  
+  
+  <g
+     inkscape:label="Calque 1"
+     inkscape:groupmode="layer"
+     id="kubernetes-pod-layer1"
+     transform="translate(-0.99262638,-1.174181)">
+    <g
+       id="kubernetes-pod-g70"
+       transform="matrix(1.0148887,0,0,1.0148887,16.902146,-2.698726)">
+      <path
+         inkscape:export-ydpi="250.55"
+         inkscape:export-xdpi="250.55"
+         inkscape:export-filename="new.png"
+         inkscape:connector-curvature="0"
+         id="kubernetes-pod-path3055"
+         d="m -6.8492015,4.2724668 a 1.1191255,1.1099671 0 0 0 -0.4288818,0.1085303 l -5.8524037,2.7963394 a 1.1191255,1.1099671 0 0 0 -0.605524,0.7529759 l -1.443828,6.2812846 a 1.1191255,1.1099671 0 0 0 0.151943,0.851028 1.1191255,1.1099671 0 0 0 0.06362,0.08832 l 4.0508,5.036555 a 1.1191255,1.1099671 0 0 0 0.874979,0.417654 l 6.4961011,-0.0015 a 1.1191255,1.1099671 0 0 0 0.8749788,-0.416906 L 1.3818872,15.149453 A 1.1191255,1.1099671 0 0 0 1.5981986,14.210104 L 0.15212657,7.9288154 A 1.1191255,1.1099671 0 0 0 -0.45339794,7.1758396 L -6.3065496,4.3809971 A 1.1191255,1.1099671 0 0 0 -6.8492015,4.2724668 Z"
+         style="fill:#326ce5;fill-opacity:1;stroke:none;stroke-width:0;stroke-miterlimit:4;stroke-dasharray:none;stroke-opacity:1" />
+      <path
+         id="kubernetes-pod-path3054-2-9"
+         d="M -6.8523435,3.8176372 A 1.1814304,1.171762 0 0 0 -7.3044284,3.932904 l -6.1787426,2.9512758 a 1.1814304,1.171762 0 0 0 -0.639206,0.794891 l -1.523915,6.6308282 a 1.1814304,1.171762 0 0 0 0.160175,0.89893 1.1814304,1.171762 0 0 0 0.06736,0.09281 l 4.276094,5.317236 a 1.1814304,1.171762 0 0 0 0.92363,0.440858 l 6.8576188,-0.0015 a 1.1814304,1.171762 0 0 0 0.9236308,-0.44011 l 4.2745966,-5.317985 a 1.1814304,1.171762 0 0 0 0.228288,-0.990993 L 0.53894439,7.6775738 A 1.1814304,1.171762 0 0 0 -0.10026101,6.8834313 L -6.2790037,3.9321555 A 1.1814304,1.171762 0 0 0 -6.8523435,3.8176372 Z m 0.00299,0.4550789 a 1.1191255,1.1099671 0 0 1 0.5426517,0.1085303 l 5.85315169,2.7948425 A 1.1191255,1.1099671 0 0 1 0.15197811,7.9290648 L 1.598051,14.21035 a 1.1191255,1.1099671 0 0 1 -0.2163123,0.939348 l -4.0493032,5.037304 a 1.1191255,1.1099671 0 0 1 -0.8749789,0.416906 l -6.4961006,0.0015 a 1.1191255,1.1099671 0 0 1 -0.874979,-0.417652 l -4.0508,-5.036554 a 1.1191255,1.1099671 0 0 1 -0.06362,-0.08832 1.1191255,1.1099671 0 0 1 -0.151942,-0.851028 l 1.443827,-6.2812853 a 1.1191255,1.1099671 0 0 1 0.605524,-0.7529758 l 5.8524036,-2.7963395 a 1.1191255,1.1099671 0 0 1 0.4288819,-0.1085303 z"
+         style="color:#000000;font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:medium;line-height:normal;font-family:Sans;-inkscape-font-specification:Sans;text-indent:0;text-align:start;text-decoration:none;text-decoration-line:none;letter-spacing:normal;word-spacing:normal;text-transform:none;writing-mode:lr-tb;direction:ltr;baseline-shift:baseline;text-anchor:start;display:inline;overflow:visible;visibility:visible;fill:#ffffff;fill-opacity:1;fill-rule:nonzero;stroke:none;stroke-width:0;stroke-miterlimit:4;stroke-dasharray:none;marker:none;enable-background:accumulate"
+         inkscape:connector-curvature="0" />
+    </g>
+    <g
+       id="kubernetes-pod-g3341"
+       transform="translate(0.12766661,0.35147801)">
+      <path
+         inkscape:export-ydpi="376.57999"
+         inkscape:export-xdpi="376.57999"
+         style="fill:#ffffff;fill-rule:evenodd;stroke:none;stroke-width:0.26458332;stroke-linecap:square;stroke-miterlimit:10"
+         inkscape:connector-curvature="0"
+         d="M 6.2617914,7.036086 9.8826317,5.986087 13.503462,7.036086 9.8826317,8.086087 Z"
+         id="kubernetes-pod-path910" />
+      <path
+         inkscape:export-ydpi="376.57999"
+         inkscape:export-xdpi="376.57999"
+         style="fill:#ffffff;fill-rule:evenodd;stroke:none;stroke-width:0.26458332;stroke-linecap:square;stroke-miterlimit:10"
+         inkscape:connector-curvature="0"
+         d="m 6.2617914,7.43817 0,3.852778 3.3736103,1.868749 0.0167,-4.713193 z"
+         id="kubernetes-pod-path912" />
+      <path
+         inkscape:export-ydpi="376.57999"
+         inkscape:export-xdpi="376.57999"
+         style="fill:#ffffff;fill-rule:evenodd;stroke:none;stroke-width:0.26458332;stroke-linecap:square;stroke-miterlimit:10"
+         inkscape:connector-curvature="0"
+         d="m 13.503462,7.43817 0,3.852778 -3.37361,1.868749 -0.0167,-4.713193 z"
+         id="kubernetes-pod-path914" />
+    </g>
+  </g>
+</svg>
+<text x="1532.0" y="798" font-size="15.5" font-weight="700" fill="#1f2937" text-anchor="middle">Runtime canary (argocd-observed)</text>
+<text x="1532.0" y="822" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Idle pod, image pinned by digest</text>
+<text x="1532.0" y="842" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Synced by manual action, not the control plane</text>
+<path d="M1310,205 L1220,205" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<path d="M1220,325 L1290,325 L1290,402 L1310,402" fill="none" stroke="#b27c26" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow-optional)" stroke-linejoin="round"/>
+<path d="M1220,668 L1310,668" fill="none" stroke="#b27c26" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow-optional)" stroke-linejoin="round"/>
+<path d="M1505,716 L1505,770" fill="none" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)" stroke-linejoin="round"/>
+<text x="1610" y="748" font-size="11" font-weight="400" fill="#466a8a" text-anchor="middle">manual sync of one approved commit</text>
+<rect x="30" y="960" width="1700" height="236" rx="14" fill="#f0fdf4" stroke="#86c9a0" stroke-width="1.5"/>
+<text x="50" y="990" font-size="13" font-weight="700" fill="#166534" text-anchor="start" letter-spacing="1.2">EVIDENCE CHAIN JOINED BY THE QUERY AGENT (each link: verified, claimed, unknown or conflicting)</text>
+<rect x="62" y="1020" width="205" height="86" rx="10" fill="#fff6e6" stroke="#b27c26" stroke-width="1.8"/>
+<text x="164.5" y="1053" font-size="15.5" font-weight="700" fill="#5c3d08" text-anchor="middle">Jira reference</text>
+<text x="164.5" y="1078" font-size="11.5" font-weight="400" fill="#475569" text-anchor="middle">Text match only</text>
+<rect x="303" y="1020" width="205" height="86" rx="10" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="405.5" y="1053" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">Merge request</text>
+<text x="405.5" y="1078" font-size="11.5" font-weight="400" fill="#475569" text-anchor="middle">GitLab API: merge and approval</text>
+<path d="M271,1063 L298,1063" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="544" y="1020" width="205" height="86" rx="10" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="646.5" y="1053" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">Source commit</text>
+<text x="646.5" y="1078" font-size="11.5" font-weight="400" fill="#475569" text-anchor="middle">Full SHA on the project branch</text>
+<path d="M512,1063 L539,1063" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="785" y="1020" width="205" height="86" rx="10" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="887.5" y="1053" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">Image digest</text>
+<text x="887.5" y="1078" font-size="11.5" font-weight="400" fill="#475569" text-anchor="middle">GitHub evidence and Harbor</text>
+<path d="M753,1063 L780,1063" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="1026" y="1020" width="205" height="86" rx="10" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="1128.5" y="1053" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">Approved bundle</text>
+<text x="1128.5" y="1078" font-size="11.5" font-weight="400" fill="#475569" text-anchor="middle">Fingerprint and console approval</text>
+<path d="M994,1063 L1021,1063" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="1267" y="1020" width="205" height="86" rx="10" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="1369.5" y="1053" font-size="15.5" font-weight="700" fill="#0f2f4a" text-anchor="middle">Deployment</text>
+<text x="1369.5" y="1078" font-size="11.5" font-weight="400" fill="#475569" text-anchor="middle">Evidence artifact and Argo revision</text>
+<path d="M1235,1063 L1262,1063" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="1508" y="1020" width="205" height="86" rx="10" fill="#e6f6ec" stroke="#2f855a" stroke-width="1.8"/>
+<text x="1610.5" y="1053" font-size="15.5" font-weight="700" fill="#14532d" text-anchor="middle">Runtime</text>
+<text x="1610.5" y="1078" font-size="11.5" font-weight="400" fill="#475569" text-anchor="middle">Pod image digest, else unknown</text>
+<path d="M1476,1063 L1503,1063" stroke="#466a8a" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="880.0" y="1146" font-size="13.5" font-weight="600" fill="#166534" text-anchor="middle">An overall verified answer needs every link required for the question to be verified. Missing data stays unknown; it is never reported as verified or as no.</text>
+<text x="880.0" y="1172" font-size="12.5" font-weight="400" fill="#475569" text-anchor="middle">Selectors are full SHAs, image digests, MR numbers, Jira IDs and environments. Tags and short SHAs never match alone.</text>
+<rect x="30" y="1214" width="18" height="18" rx="4" fill="#e8f3fc" stroke="#1769a8" stroke-width="1.8"/>
+<text x="56" y="1228" font-size="12" font-weight="400" fill="#334155" text-anchor="start">Implemented in code</text>
+<rect x="230" y="1214" width="18" height="18" rx="4" fill="#fff6e6" stroke="#b27c26" stroke-width="1.8"/>
+<text x="256" y="1228" font-size="12" font-weight="400" fill="#334155" text-anchor="start">Optional, on demand or needs setup</text>
+<rect x="500" y="1214" width="18" height="18" rx="4" fill="#e6f6ec" stroke="#2f855a" stroke-width="1.8"/>
+<text x="526" y="1228" font-size="12" font-weight="400" fill="#334155" text-anchor="start">Evidence and state</text>
+<path d="M690,1223 L730,1223" stroke="#b27c26" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow-optional)"/>
+<text x="740" y="1228" font-size="12" font-weight="400" fill="#334155" text-anchor="start">Read-only observation</text>
+<text x="30" y="1262" font-size="12.5" font-weight="600" fill="#9a3412" text-anchor="start">Safety: no automatic promotion, merge or deploy. Bundle approval is a human act; rollback only drafts a GitLab merge request. This is not a signed attestation.</text>
 </svg>

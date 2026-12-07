@@ -27,7 +27,7 @@ It is a **staging prototype, not a production safety gate**. Say so when relevan
 | MCP | `app/mcp/` | Optional read-only MCP server and client. Direct clients are the default. |
 | Traceability, bundles, rollback | `app/traceability.py`, `app/release_bundles.py`, `app/rollback.py` | Provenance index, approved snapshots with drift, draft rollback MRs. |
 | Console UI | `app/ui.py`, `app/ui_static/` | Entra sign-in (MSAL code flow, PKCE), query chat, bundle, rollback and wave approvals. |
-| Storage | `app/storage/` | SQLAlchemy models and Alembic migrations `0001`–`0006`. |
+| Storage | `app/storage/` | SQLAlchemy models and Alembic migrations `0001`–`0010`. |
 | Config | `config/settings.py`, `rules_catalog.yaml`, `rollout_waves.yaml` | `GITOPS_*` settings and declarative rules. |
 | Deploy | `deploy/helm/helix-gitops-agents/`, `deploy/staging/`, `infra/` | Helm chart, staging overlays and Gateway manifest, Terraform for AKS. |
 
@@ -47,7 +47,7 @@ It is a **staging prototype, not a production safety gate**. Say so when relevan
 3. **The model is advisory.** It never decides policy, approvals or deployments, and receives only fixed task and category values, never diffs, paths, versions, tenants or credentials. Do not add model tool-calling.
 4. **Approver identity comes from the verified Entra actor**, never from a client-supplied field. Mutating console routes require an exact origin and a session-bound CSRF token.
 5. **Distinct secrets.** Query, bundle, rollback, status, webhook and Teams secrets must differ from each other and from service credentials.
-6. **Be accurate about status.** Argo CD and Harbor are not connected in staging, Teams is only a gateway contract (no bot), and preflight and promotion are not automated. Do not claim otherwise.
+6. **Be accurate about status.** Staging connects Harbor (image and chart digests) and a read-only Argo CD reader, but the Argo CD observation is of an idle runtime canary, not the control plane itself. Teams is only a gateway contract (no bot), preflight and promotion are not automated, and a runtime claim is `unknown` unless a digest-pinned pod was observed. Do not claim more.
 7. **Preserve unrelated changes.** The workspace may not be a Git repository. Make surgical edits.
 
 ## Configuration essentials
@@ -108,4 +108,4 @@ helm template helix deploy\helm\helix-gitops-agents -f deploy\staging\ui-values.
 
 - The gateway has no ingress rate or body-size limits, and the in-cluster PostgreSQL has no backups or hardening.
 - The Entra client secret expires on **18 December 2026**; rotation needs an API restart because CSI rotation is off.
-- Query, bundles, rollback and approvals are disabled in staging, and the query service needs extra identity access (GitLab token and Azure OpenAI) before it can work.
+- Query and bundles (with console approvals) are enabled in staging; rollback and GitLab writes remain disabled, and the query service needs GitLab, Harbor, Argo CD and Azure OpenAI access to answer.
