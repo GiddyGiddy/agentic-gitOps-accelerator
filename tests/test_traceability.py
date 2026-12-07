@@ -133,6 +133,10 @@ def upstream(monkeypatch):
             assert project == 12
             if job == 77:
                 return data["image_job"]
+            if job == 88:
+                return {"id": 88, "status": "success", "name": "deploy_release_emea"}
+            if job == 89:
+                return {"id": 89, "status": "success", "name": "some_other_job"}
             assert job == 42
             return data["job"]
 
@@ -1007,14 +1011,14 @@ def test_explicit_backfill_is_durable_and_idempotent(database, settings, upstrea
     settings.database_url = str(database.kw["bind"].url)
     monkeypatch.setattr(traceability, "get_settings", lambda: settings)
     monkeypatch.setattr("sys.argv", ["traceability", "--job-id", "42", "--job-id", "42",
-                                     "--mr-iid", "412", "--image-job-id", "77"])
+                                     "--mr-iid", "412", "--image-job-id", "77", "--deploy-job-id", "88"])
     traceability.main()
     traceability.main()
     with database() as session:
         events = session.scalars(
             select(InboxEvent).where(InboxEvent.source == "trace_backfill").order_by(InboxEvent.id)
         ).all()
-        assert [event.kind for event in events] == ["build", "merge_request", "job"]
+        assert [event.kind for event in events] == ["build", "merge_request", "job", "job"]
         assert events[0].payload == {"project_id": 12, "job_id": 42}
         assert events[1].payload == {
             "project": {"id": 12}, "object_attributes": {"iid": 412, "target_branch": "master"},
@@ -1022,6 +1026,12 @@ def test_explicit_backfill_is_durable_and_idempotent(database, settings, upstrea
         assert events[2].payload == {
             "project_id": 12, "build_id": 77, "build_name": "publish_image", "build_status": "success",
         }
+        assert events[3].payload == {
+            "project_id": 12, "build_id": 88, "build_name": "deploy_release_emea", "build_status": "success",
+        }
+    monkeypatch.setattr("sys.argv", ["traceability", "--deploy-job-id", "89"])
+    with pytest.raises(ValueError, match="configured deployment job"):
+        traceability.main()
 
 
 def test_merged_mr_indexes_shas_tickets_and_approval_evidence(database, settings, upstream):
@@ -1102,6 +1112,33 @@ def test_merge_request_event_indexes_trace_through_worker(database, settings, up
             "status": "indexed", "resulting_commit": SQUASH_SHA, "approval": "approved",
         }
         assert session.scalar(select(TraceMergeRequest)).event_id == event.id
+
+
+def test_incomplete_routing_diff_does_not_block_merge_request_indexing(database, settings, upstream, monkeypatch):
+    from app.tools.gitlab_client import IncompleteDiffError
+
+    class WorkerGitLab:
+        def __init__(self, *args):
+            pass
+
+        def changes(self, project_id, mr_iid):
+            raise IncompleteDiffError("GitLab returned an incomplete diff; routing cannot be validated")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("app.worker.GitLabClient", WorkerGitLab)
+    event, _ = enqueue(database, "gitlab", "mr-merged-large", {
+        "kind": "merge_request",
+        "payload": {"project": {"id": 12}, "object_attributes": {"iid": 412, "target_branch": "master"}},
+    })
+    assert process_one(database, build_graph(InMemorySaver()), settings)
+    with database() as session:
+        stored = session.get(InboxEvent, event.id)
+        assert stored.status == "completed"
+        assert stored.result["status"] == "routing_incomplete" and stored.result["violations"] == []
+        assert stored.result["merge_request_trace"]["status"] == "indexed"
+        assert session.scalar(select(TraceMergeRequest)).mr_iid == 412
 
 
 def test_jira_query_cites_merge_request_evidence(database, settings, upstream, monkeypatch):

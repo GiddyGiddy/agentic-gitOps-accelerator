@@ -473,21 +473,27 @@ def main() -> None:
     parser.add_argument("--job-id", action="append", type=int, default=[])
     parser.add_argument("--mr-iid", action="append", type=int, default=[])
     parser.add_argument("--image-job-id", action="append", type=int, default=[])
+    parser.add_argument("--deploy-job-id", action="append", type=int, default=[])
     args = parser.parse_args()
     settings = get_settings()
-    if not args.job_id and not args.mr_iid and not args.image_job_id:
-        parser.error("Provide at least one --job-id, --mr-iid or --image-job-id")
+    if not args.job_id and not args.mr_iid and not args.image_job_id and not args.deploy_job_id:
+        parser.error("Provide at least one --job-id, --mr-iid, --image-job-id or --deploy-job-id")
     if len(args.job_id) > 100 or any(job <= 0 for job in args.job_id):
         parser.error("Provide at most 100 positive job IDs")
     if len(args.mr_iid) > 100 or any(iid <= 0 for iid in args.mr_iid):
         parser.error("Provide at most 100 positive merge request IIDs")
     if len(args.image_job_id) > 100 or any(job <= 0 for job in args.image_job_id):
         parser.error("Provide at most 100 positive image job IDs")
+    if len(args.deploy_job_id) > 100 or any(job <= 0 for job in args.deploy_job_id):
+        parser.error("Provide at most 100 positive deployment job IDs")
     if args.job_id:
         validate_traceability_settings(settings)
     if args.mr_iid:
         validate_mr_traceability_settings(settings)
     image_jobs = validate_image_traceability_settings(settings) if args.image_job_id else set()
+    deploy_jobs = deploy_job_names(settings)
+    if args.deploy_job_id and not (settings.traceability_enabled and deploy_jobs):
+        parser.error("Deployment backfill requires traceability and GITOPS_TRACEABILITY_DEPLOY_JOBS")
     client = GitLabClient(settings.gitlab_url, settings.gitlab_token)
     try:
         project_id = client.project_id(settings.gitlab_poll_project)
@@ -504,6 +510,12 @@ def main() -> None:
             if job.get("id") != job_id or job.get("status") != "success" or job.get("name") not in image_jobs:
                 raise ValueError("Image backfill requires a successful, configured image publication job")
             image_names[job_id] = job["name"]
+        deploy_names: dict[int, str] = {}
+        for job_id in sorted(set(args.deploy_job_id)):
+            job = client.job(project_id, job_id)
+            if job.get("id") != job_id or job.get("status") != "success" or job.get("name") not in deploy_jobs:
+                raise ValueError("Deployment backfill requires a successful, configured deployment job")
+            deploy_names[job_id] = job["name"]
     finally:
         client.close()
     engine, factory = create_database(settings.database_url)
@@ -531,6 +543,14 @@ def main() -> None:
                             "build_name": name, "build_status": "success"},
             })
             print(f"image-job={job_id} event={item.id} duplicate={duplicate} status={item.status}")
+        for job_id, name in deploy_names.items():
+            identity = hashlib.sha256(f"{source}\n{project_id}\ndeploy\n{job_id}".encode()).hexdigest()
+            item, duplicate = enqueue(factory, "trace_backfill", identity, {
+                "kind": "job",
+                "payload": {"project_id": project_id, "build_id": job_id,
+                            "build_name": name, "build_status": "success"},
+            })
+            print(f"deploy-job={job_id} event={item.id} duplicate={duplicate} status={item.status}")
     finally:
         engine.dispose()
 

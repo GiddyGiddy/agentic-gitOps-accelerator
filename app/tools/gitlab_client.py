@@ -7,6 +7,10 @@ import httpx
 from app.supervisor.guardrails import require_write_enabled
 
 
+class IncompleteDiffError(ValueError):
+    """GitLab truncated or collapsed an MR diff, so routing cannot be evaluated."""
+
+
 class GitLabClient:
     def __init__(self, base_url: str, token: str, write_enabled: bool = False):
         if not base_url.startswith("https://") or not token:
@@ -30,7 +34,7 @@ class GitLabClient:
         if payload.get("overflow") or any(
             change.get("too_large") or change.get("collapsed") for change in payload["changes"]
         ):
-            raise ValueError("GitLab returned an incomplete diff; routing cannot be validated")
+            raise IncompleteDiffError("GitLab returned an incomplete diff; routing cannot be validated")
         return payload["changes"]
 
     def project_id(self, project: int | str) -> int:

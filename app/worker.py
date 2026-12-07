@@ -20,7 +20,7 @@ from app.storage.models import Approval, AuditEvent, InboxEvent, OutboxAction, R
 from app.supervisor.graph import build_graph
 from app.supervisor.guardrails import PolicyViolation, require_approver
 from app.tools.argocd_client import ArgoCDClient
-from app.tools.gitlab_client import GitLabClient
+from app.tools.gitlab_client import GitLabClient, IncompleteDiffError
 from app.traceability import SHA, build_job_names, image_job_names, index_build, index_image_publication, index_merge_request
 from config.settings import Settings, get_settings
 
@@ -59,24 +59,35 @@ def handle_event(session: Session, item: InboxEvent, settings: Settings) -> dict
         attrs = payload["object_attributes"]
         project_id, iid = int(payload["project"]["id"]), int(attrs["iid"])
         reference = f"{project_id}!{iid}"
-        if settings.mcp_mode == "mcp":
-            changes = ReadOnlyMCPClient(settings).changes(project_id, iid)
+        changes: list[dict] | None
+        try:
+            if settings.mcp_mode == "mcp":
+                changes = ReadOnlyMCPClient(settings).changes(project_id, iid)
+            else:
+                client = GitLabClient(settings.gitlab_url, settings.gitlab_token, False)
+                try:
+                    changes = client.changes(project_id, iid)
+                finally:
+                    client.close()
+        except IncompleteDiffError:
+            # Routing needs the whole diff, but merge request traceability does not.
+            changes = None
+        if changes is None:
+            findings = []
+            violations = []
+            result = {"status": "routing_incomplete", "violations": [],
+                      "reason": "GitLab returned an incomplete diff, so routing was not evaluated"}
         else:
-            client = GitLabClient(settings.gitlab_url, settings.gitlab_token, False)
-            try:
-                changes = client.changes(project_id, iid)
-            finally:
-                client.close()
-        rules = yaml.safe_load((Path(settings.config_dir) / "rules_catalog.yaml").read_text())
-        findings = routing_findings(attrs["target_branch"], changes, rules)
-        violations = [finding.message for finding in findings]
-        if violations and settings.write_enabled:
-            session.add(OutboxAction(
-                event_id=item.id, action_key="mr-comment", kind="gitlab_comment",
-                payload={"project_id": project_id, "iid": iid,
-                         "body": "GitOps routing violations:\n" + "\n".join(violations)},
-            ))
-        result = {"status": "evaluated", "violations": violations}
+            rules = yaml.safe_load((Path(settings.config_dir) / "rules_catalog.yaml").read_text())
+            findings = routing_findings(attrs["target_branch"], changes, rules)
+            violations = [finding.message for finding in findings]
+            if violations and settings.write_enabled:
+                session.add(OutboxAction(
+                    event_id=item.id, action_key="mr-comment", kind="gitlab_comment",
+                    payload={"project_id": project_id, "iid": iid,
+                             "body": "GitOps routing violations:\n" + "\n".join(violations)},
+                ))
+            result = {"status": "evaluated", "violations": violations}
         if settings.traceability_enabled:
             record, trace_status = index_merge_request(session, settings, item.id, project_id, iid)
             trace: dict = {"status": trace_status}
