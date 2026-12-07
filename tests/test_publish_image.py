@@ -286,3 +286,19 @@ def test_gitlab_publish_job_is_opt_in_protected_and_uses_a_dedicated_tag():
                      '$CI_DEBUG_TRACE != "true"', "@sha256:"):
         assert required in enable["if"]
     assert job_definition["script"] == ["python scripts/publish_image.py"]
+
+
+def test_gitlab_deploy_evidence_job_is_manual_and_schema_safe():
+    from pathlib import Path
+
+    import yaml
+
+    pipeline = yaml.safe_load((Path(__file__).resolve().parents[1] / ".gitlab-ci.yml").read_text())
+    job = pipeline["deploy_release_staging"]
+    assert job["stage"] in pipeline["stages"] and job["needs"] == [{"job": "publish_chart", "artifacts": True}]
+    enable, fallback = job["rules"]
+    assert enable["when"] == "manual" and enable["allow_failure"] is True and fallback == {"when": "never"}
+    assert '$CI_COMMIT_REF_PROTECTED == "true"' in enable["if"] and '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH' in enable["if"]
+    # GitLab rejects hash-style job variables with a description, which fails the whole pipeline.
+    assert all(isinstance(value, str) for value in job["variables"].values())
+    assert "BUNDLE_FINGERPRINT" not in job["variables"]
