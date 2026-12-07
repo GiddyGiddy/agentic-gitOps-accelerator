@@ -374,6 +374,25 @@ not imply Argo CD observed it, and neither implies the image was running.
 Evidence is only processed in direct client mode, and an absent artifact
 records an observation without claims rather than failing.
 
+This repository's `deploy_release_staging` job (manual, after `publish_chart`)
+writes that evidence and the CSV from the version 2 chart provenance plus the
+approved bundle fingerprint you enter in `BUNDLE_FINGERPRINT`
+(`scripts/deploy-evidence.sh`). It changes nothing in any cluster; it only
+declares what was intended. Set `GITOPS_TRACEABILITY_DEPLOY_JOBS=deploy_release_staging`
+so the poller indexes it.
+
+To have a real workload to observe without touching the Helm-managed control
+plane, the chart has an opt-in **runtime canary** (`controlPlane.enabled=false`,
+`canary.enabled=true`, `image.digest` required): one idle pod that runs the
+approved image with no service, secrets, ports or service-account token.
+`deploy/staging/sync-runtime-canary.sh` points the Argo CD Application
+`helix-staging` (own project `runtime-canary`, destination `argocd-observed`,
+manual sync) at one approved commit and image digest. Sequence: approve the
+bundle, sync the canary, then run `deploy_release_staging`. The worker then
+compares the declared revision with Argo CD's reconciliation and the digest
+pinned in the pod specs with the approved digest. A pod running a pinned
+digest shows what the spec requests; it does not replace a signed attestation.
+
 
 ### Natural-language queries
 

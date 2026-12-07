@@ -9,6 +9,7 @@ stages:
   - test
   - build
   - publish
+  - deploy
 
 test:
   image: python:3.12-slim
@@ -83,5 +84,34 @@ publish_image:
     paths:
       - image-provenance.json
     # Provenance backs index verification; it must outlive default retention.
+    expire_in: never
+
+deploy_release_staging:
+  stage: deploy
+  image:
+    name: alpine/helm:3.17.3@sha256:d899e6316789fec04ee95300a18e454b7942539cbb3d89bde3e0655d6ca2e895
+    entrypoint: [""]
+  variables:
+    DEPLOY_APPLICATION: helix-staging
+    BUNDLE_FINGERPRINT:
+      value: ""
+      description: "Fingerprint of the approved release bundle for this commit"
+  # Declares the intended deployment only; Argo CD performs the sync. Run it after the
+  # bundle is approved and Argo CD has synced, so the control plane can compare them.
+  rules:
+    - if: '$CHART_PUBLISH_ENABLED == "true" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push" && $CI_DEBUG_TRACE != "true"'
+      when: manual
+      allow_failure: true
+    - when: never
+  needs:
+    - job: publish_chart
+      artifacts: true
+  script:
+    - sh scripts/deploy-evidence.sh
+  artifacts:
+    paths:
+      - gitops-deploy-evidence.json
+      - deploy_output.csv
+    # Deployment evidence backs bundle-to-deployment verification.
     expire_in: never
 
