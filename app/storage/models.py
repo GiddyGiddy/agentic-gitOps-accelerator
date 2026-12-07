@@ -100,6 +100,7 @@ class TraceBuild(Base):
     digest: Mapped[str] = mapped_column(String(71))
     manifest_path: Mapped[str] = mapped_column(String(512))
     manifest_sha256: Mapped[str] = mapped_column(String(64))
+    artifacts_expire_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -175,6 +176,7 @@ class TraceImage(Base):
     digest: Mapped[str] = mapped_column(String(71))
     provenance_path: Mapped[str] = mapped_column(String(512))
     manifest_sha256: Mapped[str] = mapped_column(String(64))
+    artifacts_expire_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
     merge_request_id: Mapped[int | None] = mapped_column(ForeignKey("trace_merge_requests.id"), nullable=True)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

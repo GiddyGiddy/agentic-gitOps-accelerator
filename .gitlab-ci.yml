@@ -56,6 +56,8 @@ publish_chart:
   artifacts:
     paths:
       - gitops-provenance.json
+    # Provenance backs bundle re-verification; it must outlive default retention.
+    expire_in: never
 
 publish_image:
   stage: publish
@@ -80,4 +82,6 @@ publish_image:
   artifacts:
     paths:
       - image-provenance.json
+    # Provenance backs index verification; it must outlive default retention.
+    expire_in: never
 

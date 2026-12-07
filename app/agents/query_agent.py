@@ -11,7 +11,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import TypedDict
 
 from app.llm.providers import create_provider, validate_url
-from app.storage.models import TraceBuild, TraceDeployment, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket
+from app.storage.models import (
+    BundleApproval, ReleaseBundle, TraceBuild, TraceDeployment, TraceFix, TraceImage,
+    TraceMergeRequest, TraceMrTicket,
+)
 from app.tools.argocd_client import ArgoCDClient
 from app.tools.gitlab_client import GitLabClient
 from app.traceability import jira_references, validate_traceability_settings
@@ -27,6 +30,10 @@ class QueryRequest(BaseModel):
     to_ref: str | None = Field(default=None, min_length=1, max_length=200)
     jira_id: str | None = Field(default=None, min_length=1, max_length=64)
     chart_version: str | None = Field(default=None, min_length=1, max_length=128)
+    digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
+    commit_sha: str | None = Field(default=None, pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
+    mr_iid: int | None = Field(default=None, gt=0)
+    image_tag: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class DeployedVersionResult(TypedDict):
@@ -143,10 +150,23 @@ class OriginResult(TypedDict):
     current_state_warning: str | None
 
 
+class TraceLink(TypedDict):
+    link: str
+    status: Literal["verified", "claimed", "unknown", "conflicting"]
+    evidence: dict
+    observed_at: str | None
+
+
+class ArtifactTraceResult(TypedDict):
+    project: str
+    anchor: dict
+    links: list[TraceLink]
+
+
 class QueryResponse(BaseModel):
-    intent: Literal["deployed_version", "branch_comparison", "jira_fix", "release_origin"]
+    intent: Literal["deployed_version", "branch_comparison", "jira_fix", "release_origin", "artifact_trace"]
     observed_at: datetime
-    result: DeployedVersionResult | BranchComparisonResult | JiraResult | OriginResult
+    result: DeployedVersionResult | BranchComparisonResult | JiraResult | OriginResult | ArtifactTraceResult
     evidence: list[str]
     limitations: list[str]
 
@@ -666,6 +686,191 @@ def _origin_query(settings: Settings, request: QueryRequest, applications: set[s
     )
 
 
+def _stamp(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).isoformat()
+    return str(value)
+
+
+def _trace_link(name: str, status: str, evidence: dict, observed_at: str | None) -> TraceLink:
+    return {"link": name, "status": status, "evidence": evidence, "observed_at": observed_at}
+
+
+def _trace_query(settings: Settings, request: QueryRequest, projects: set[str],
+                 factory: sessionmaker[Session]) -> QueryResponse:
+    project = _project(request, projects)
+    if project != settings.gitlab_poll_project:
+        raise QueryError(422, "Project is not configured for traceability indexing")
+    anchors = [name for name in ("digest", "commit_sha", "mr_iid", "image_tag")
+               if getattr(request, name) is not None]
+    if len(anchors) != 1:
+        raise QueryError(422, "Specify exactly one of digest, commit_sha, mr_iid or image_tag")
+    source = settings.gitlab_url.rstrip("/")
+    root = f"{source}/{quote(project, safe='/')}"
+    links: list[TraceLink] = []
+    evidence_links: set[str] = set()
+    with factory() as session:
+        mr = None
+        if request.mr_iid is not None:
+            mr = session.scalar(select(TraceMergeRequest).where(
+                TraceMergeRequest.source == source, TraceMergeRequest.mr_iid == request.mr_iid))
+            if mr is None:
+                raise QueryError(404, "Merge request is not indexed")
+            image = session.scalar(select(TraceImage).where(
+                TraceImage.source == source, TraceImage.merge_request_id == mr.id,
+            ).order_by(TraceImage.job_id.desc()))
+        else:
+            stmt = select(TraceImage).where(TraceImage.source == source)
+            if request.digest:
+                stmt = stmt.where(TraceImage.digest == request.digest)
+            elif request.image_tag:
+                stmt = stmt.where(TraceImage.image_tag == request.image_tag)
+            else:
+                stmt = stmt.where(TraceImage.commit_sha == request.commit_sha)
+            image = session.scalar(stmt.order_by(TraceImage.job_id.desc()))
+            if image is None and request.commit_sha:
+                mr = session.scalar(select(TraceMergeRequest).where(
+                    TraceMergeRequest.source == source,
+                    (TraceMergeRequest.squash_commit_sha == request.commit_sha)
+                    | (TraceMergeRequest.merge_commit_sha == request.commit_sha)
+                    | (TraceMergeRequest.source_commit_sha == request.commit_sha)))
+            if image is None and mr is None:
+                raise QueryError(404, "Nothing indexed matches the requested identifier")
+        if image is not None and mr is None and image.merge_request_id is not None:
+            mr = session.get(TraceMergeRequest, image.merge_request_id)
+
+        commit_sha = image.commit_sha if image is not None else (
+            mr.squash_commit_sha or mr.merge_commit_sha or mr.source_commit_sha)
+        if image is not None:
+            links.append(_trace_link("source_commit", "verified", {
+                "commit_sha": image.commit_sha, "project": image.project_path, "ref": image.ref,
+            }, _stamp(image.observed_at)))
+        else:
+            links.append(_trace_link("source_commit", "verified", {
+                "commit_sha": commit_sha, "project": mr.project_path,
+            }, _stamp(mr.observed_at)))
+        evidence_links.add(f"{root}/-/commit/{commit_sha}")
+
+        if mr is not None:
+            links.append(_trace_link("merge_request", "verified", {
+                "mr_iid": mr.mr_iid, "merged_at": mr.merged_at, "approval_status": mr.approval_status,
+                "approvers": mr.approvers, "source_commit": mr.source_commit_sha,
+                "merge_commit": mr.merge_commit_sha, "squash_commit": mr.squash_commit_sha,
+            }, _stamp(mr.observed_at)))
+            evidence_links.add(f"{root}/-/merge_requests/{mr.mr_iid}")
+            tickets = session.execute(select(TraceMrTicket.jira_id, TraceMrTicket.location).where(
+                TraceMrTicket.merge_request_id == mr.id).order_by(TraceMrTicket.id)).all()
+            if tickets:
+                links.append(_trace_link("jira_tickets", "claimed", {
+                    "references": [{"jira_id": jira_id, "location": location} for jira_id, location in tickets],
+                }, _stamp(mr.observed_at)))
+            else:
+                links.append(_trace_link("jira_tickets", "unknown", {}, None))
+        else:
+            links.append(_trace_link("merge_request", "unknown", {}, None))
+            links.append(_trace_link("jira_tickets", "unknown", {}, None))
+
+        if image is not None:
+            links.append(_trace_link("image_publication", "verified", {
+                "image": f"{image.image_destination}@{image.digest}", "image_tag": image.image_tag,
+                "gitlab_job_id": image.job_id, "github_repository": image.github_repository,
+                "github_run_id": image.github_run_id, "github_run_attempt": image.github_run_attempt,
+                "artifacts_expire_at": image.artifacts_expire_at,
+            }, _stamp(image.observed_at)))
+            evidence_links.add(_build_link(settings, project, image.job_id))
+            evidence_links.add(
+                f"https://github.com/{quote(image.github_repository, safe='/')}"
+                f"/actions/runs/{image.github_run_id}/attempts/{image.github_run_attempt}")
+        else:
+            links.append(_trace_link("image_publication", "unknown", {}, None))
+
+        build = session.scalar(select(TraceBuild).where(
+            TraceBuild.source == source, TraceBuild.commit_sha == commit_sha,
+        ).order_by(TraceBuild.job_id.desc()))
+        if build is not None:
+            links.append(_trace_link("chart_build", "verified", {
+                "chart_name": build.chart_name, "chart_version": build.chart_version,
+                "chart_digest": build.digest, "gitlab_job_id": build.job_id,
+                "artifacts_expire_at": build.artifacts_expire_at,
+            }, _stamp(build.observed_at)))
+            evidence_links.add(_build_link(settings, project, build.job_id))
+        else:
+            links.append(_trace_link("chart_build", "unknown", {}, None))
+
+        bundle_record = None
+        if image is not None:
+            for record in session.scalars(
+                select(ReleaseBundle).order_by(ReleaseBundle.created_at.desc()).limit(200)
+            ):
+                manifest = record.manifest if isinstance(record.manifest, dict) else {}
+                references = [ref for ref in manifest.get("image_builds", []) or [] if isinstance(ref, dict)]
+                env_digests = {
+                    entry.get("digest")
+                    for environment in manifest.get("environments", []) or [] if isinstance(environment, dict)
+                    for entry in environment.get("images", []) or [] if isinstance(entry, dict)
+                }
+                if any(ref.get("digest") == image.digest for ref in references) or image.digest in env_digests:
+                    bundle_record = record
+                    break
+        fingerprint = None
+        if bundle_record is not None:
+            fingerprint = bundle_record.fingerprint
+            approval = session.get(BundleApproval, fingerprint)
+            evidence = {"fingerprint": fingerprint, "created_by": bundle_record.created_by}
+            if approval:
+                evidence.update(approval_request_id=approval.request_id, approved_by=approval.actor,
+                                approved_at=_stamp(approval.approved_at))
+            links.append(_trace_link("bundle", "verified" if approval else "claimed",
+                                     evidence, _stamp(bundle_record.created_at)))
+        else:
+            links.append(_trace_link("bundle", "unknown", {}, None))
+
+        deployment = None
+        if fingerprint:
+            deployment = session.scalar(select(TraceDeployment).where(
+                TraceDeployment.source == source, TraceDeployment.bundle_fingerprint == fingerprint,
+            ).order_by(TraceDeployment.id.desc()))
+        if deployment is not None:
+            if deployment.config_revision_match == "mismatch":
+                status = "conflicting"
+            elif deployment.bundle_status == "approved" and deployment.config_revision_match == "match":
+                status = "verified"
+            else:
+                status = "claimed"
+            links.append(_trace_link("deployment", status, {
+                "application": deployment.application, "sync_status": deployment.sync_status,
+                "health_status": deployment.health_status, "comparison_revision": deployment.comparison_revision,
+                "declared_config_revision": deployment.declared_config_revision,
+                "config_revision_match": deployment.config_revision_match,
+                "bundle_status": deployment.bundle_status,
+            }, _stamp(deployment.observed_at)))
+            runtime_status = {"match": "verified", "mismatch": "conflicting"}.get(
+                deployment.runtime_image_match or "", "unknown")
+            links.append(_trace_link("runtime", runtime_status, {
+                "runtime_image_match": deployment.runtime_image_match,
+                "runtime_images": deployment.runtime_images,
+            }, _stamp(deployment.observed_at)))
+        else:
+            links.append(_trace_link("deployment", "unknown", {}, None))
+            links.append(_trace_link("runtime", "unknown", {}, None))
+
+    anchor = {"field": anchors[0], "value": getattr(request, anchors[0])}
+    return QueryResponse(
+        intent="artifact_trace", observed_at=datetime.now(timezone.utc),
+        result={"project": project, "anchor": anchor, "links": links},
+        evidence=sorted(evidence_links),
+        limitations=[
+            "Statuses reflect index observations at their recorded times; verified means independently corroborated at indexing, claimed means declared but not independently verified, unknown means no evidence either way.",
+            "Jira references are text matches; verifying the ticket itself requires a Jira integration.",
+            "Image tags are commit-derived and mutable; the digest is the image identity. Version tags such as v1.4.2 are not published or indexed.",
+            "Runtime evidence is a point-in-time read-only observation; unknown does not prove the image was not running.",
+            "Expired job artifacts prevent later re-verification even though indexed facts remain.",
+        ],
+    )
+
+
 def execute_query(settings: Settings, request: QueryRequest,
                   factory: sessionmaker[Session] | None = None) -> QueryResponse:
     applications = _allowlist(settings.query_applications)
@@ -681,6 +886,13 @@ def execute_query(settings: Settings, request: QueryRequest,
         or settings.query_secret in other_secrets
     ):
         raise QueryError(503, "Query service is disabled or not fully configured")
+    if any(value is not None for value in (request.digest, request.commit_sha, request.mr_iid, request.image_tag)):
+        # Artifact traces are anchored by explicit identifiers and never consult the model.
+        if factory is None:
+            raise QueryError(503, "Traceability database is unavailable")
+        if request.from_ref or request.to_ref or request.jira_id or request.chart_version or request.application:
+            raise QueryError(422, "Unexpected fields for artifact trace query")
+        return _trace_query(settings, request, projects, factory)
     intent = _model_intent(settings, request.question)
     if intent == "deployed_version":
         if request.project or request.from_ref or request.to_ref or request.jira_id or request.chart_version:

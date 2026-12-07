@@ -87,7 +87,8 @@ def upstream(monkeypatch):
     data = {
         "job": {"id": 42, "status": "success", "name": "publish_chart",
                 "ref": "release/VN1", "commit": {"id": BUILD_SHA},
-                "pipeline": {"id": 100, "sha": BUILD_SHA}},
+                "pipeline": {"id": 100, "sha": BUILD_SHA},
+                "artifacts_expire_at": "2027-12-07T00:00:00Z"},
         "manifest": {
             "schema_version": 1, "commit_sha": BUILD_SHA,
             "chart": {"name": "app", "version": "260801.5", "harbor_project": "charts",
@@ -106,7 +107,8 @@ def upstream(monkeypatch):
         "approvals": {"approved_by": [{"user": {"username": "reviewer"}}]},
         "image_job": {"id": 77, "status": "success", "name": "publish_image",
                       "ref": "main", "commit": {"id": SQUASH_SHA},
-                      "pipeline": {"id": 200, "sha": SQUASH_SHA}},
+                      "pipeline": {"id": 200, "sha": SQUASH_SHA},
+                      "artifacts_expire_at": "2027-12-07T00:00:00Z"},
         "image_manifest": {
             "schema_version": 1, "commit_sha": SQUASH_SHA,
             "github": {"repository": "GiddyGiddy/agentic-gitOps-accelerator",
@@ -608,6 +610,84 @@ def test_conflicting_deployment_evidence_fails_the_event(database, settings, ups
     with database() as session:
         assert session.get(InboxEvent, event.id).status == "failed"
         assert session.scalars(select(TraceDeployment)).all() == []
+
+
+def test_artifact_trace_links_every_claim_with_status(database, settings, upstream):
+    with database.begin() as session:
+        index_merge_request(session, settings, 7, 12, 412)
+        index_image_publication(session, settings, 12, 77)
+        session.add(TraceBuild(
+            source="https://gitlab.example", project_id=12, project_path="team/chart", job_id=99,
+            pipeline_id=1, job_name="publish_chart", commit_sha=SQUASH_SHA, ref="main",
+            chart_name="helix-gitops-agents", chart_version="0.1.0-ci.1.99",
+            harbor_url="https://harbor.example", harbor_project="charts", harbor_repository="chart",
+            harbor_tag="0.1.0-ci.1.99", digest=DIGEST, manifest_path="gitops-provenance.json",
+            manifest_sha256="1" * 64,
+        ))
+    _approved_bundle(database)
+    with database.begin() as session:
+        session.add(TraceDeployment(
+            source="https://gitlab.example", event_id=99, project_id=12, job_id=43,
+            application="viseca-prod", chart_version="260801.5", repository="repo/chart",
+            artifact_path="deploy_output.csv", sync_status="Synced", health_status="Healthy",
+            comparison_revision=DEPLOY_CONFIG_SHA, bundle_fingerprint=BUNDLE_FP,
+            declared_config_revision=DEPLOY_CONFIG_SHA, declared_chart_digest=DIGEST,
+            declared_image_digests=[IMAGE_DIGEST], evidence_sha256="0" * 64,
+            bundle_status="approved", config_revision_match="match",
+            runtime_images=["harbor.example/team/backend@sha256:" + "9" * 64],
+            runtime_image_match="mismatch",
+        ))
+    response = execute_query(settings, QueryRequest(question="trace", digest=IMAGE_DIGEST), database)
+    assert response.intent == "artifact_trace"
+    assert response.result["anchor"] == {"field": "digest", "value": IMAGE_DIGEST}
+    statuses = {link["link"]: link["status"] for link in response.result["links"]}
+    assert statuses == {
+        "source_commit": "verified", "merge_request": "verified", "jira_tickets": "claimed",
+        "image_publication": "verified", "chart_build": "verified", "bundle": "verified",
+        "deployment": "verified", "runtime": "conflicting",
+    }
+    by_name = {link["link"]: link for link in response.result["links"]}
+    assert by_name["merge_request"]["evidence"]["approval_status"] == "approved"
+    references = {(entry["jira_id"], entry["location"])
+                  for entry in by_name["jira_tickets"]["evidence"]["references"]}
+    assert ("GVH1797", "title") in references
+    assert by_name["image_publication"]["evidence"]["artifacts_expire_at"] == "2027-12-07T00:00:00Z"
+    assert by_name["bundle"]["evidence"]["approval_request_id"] == "req-1"
+    assert by_name["runtime"]["evidence"]["runtime_image_match"] == "mismatch"
+    assert all(link["observed_at"] for link in response.result["links"])
+    assert any(link.endswith("/-/merge_requests/412") for link in response.evidence)
+    assert any("digest is the image identity" in line for line in response.limitations)
+    # anchors by commit, tag and MR resolve the same chain
+    for anchor in (QueryRequest(question="trace", commit_sha=SQUASH_SHA),
+                   QueryRequest(question="trace", image_tag=f"git-{SQUASH_SHA[:12]}"),
+                   QueryRequest(question="trace", mr_iid=412)):
+        again = execute_query(settings, anchor, database)
+        assert {link["link"]: link["status"] for link in again.result["links"]} == statuses
+
+
+def test_artifact_trace_reports_unknown_and_claimed_links(database, settings, upstream):
+    upstream["approvals"] = None
+    with database.begin() as session:
+        index_merge_request(session, settings, 7, 12, 412)
+        index_image_publication(session, settings, 12, 77)
+    with database.begin() as session:
+        session.add(ReleaseBundle(fingerprint=BUNDLE_FP, created_by="manager", manifest={
+            "chart": {"digest": DIGEST},
+            "environments": [{"application": "viseca-prod", "config_revision": DEPLOY_CONFIG_SHA,
+                              "images": [{"repository": "team/backend", "digest": IMAGE_DIGEST}]}],
+        }))
+    response = execute_query(settings, QueryRequest(question="trace", digest=IMAGE_DIGEST), database)
+    statuses = {link["link"]: link["status"] for link in response.result["links"]}
+    assert statuses["bundle"] == "claimed"
+    assert statuses["chart_build"] == "unknown"
+    assert statuses["deployment"] == "unknown"
+    assert statuses["runtime"] == "unknown"
+    with pytest.raises(QueryError) as missing:
+        execute_query(settings, QueryRequest(question="trace", digest="sha256:" + "0" * 64), database)
+    assert missing.value.status_code == 404
+    with pytest.raises(QueryError) as ambiguous:
+        execute_query(settings, QueryRequest(question="trace", digest=IMAGE_DIGEST, mr_iid=412), database)
+    assert ambiguous.value.status_code == 422
 
 
 def test_gitlab_build_api_uses_bounded_page_and_merge_base():
