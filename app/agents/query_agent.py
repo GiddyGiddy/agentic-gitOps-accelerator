@@ -537,10 +537,11 @@ def _jira_query(settings: Settings, request: QueryRequest, projects: set[str], f
         ).all()
         merge_requests = session.scalars(
             select(TraceMergeRequest)
-            .join(TraceMrTicket, TraceMrTicket.merge_request_id == TraceMergeRequest.id)
             .where(TraceMergeRequest.source == settings.gitlab_url.rstrip("/"),
-                   TraceMergeRequest.project_id == project_id, TraceMrTicket.jira_id == jira_id)
-            .distinct().order_by(TraceMergeRequest.mr_iid.desc()).limit(21)
+                   TraceMergeRequest.project_id == project_id,
+                   TraceMergeRequest.id.in_(
+                       select(TraceMrTicket.merge_request_id).where(TraceMrTicket.jira_id == jira_id)))
+            .order_by(TraceMergeRequest.mr_iid.desc()).limit(21)
         ).all()
         mr_locations = {
             record.id: list(session.scalars(

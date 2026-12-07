@@ -1134,6 +1134,24 @@ def test_jira_query_cites_merge_request_evidence(database, settings, upstream, m
     assert description_only.result["merge_requests"][0]["ticket_locations"] == ["description"]
 
 
+def test_jira_query_never_applies_distinct_to_json_columns(database, settings, upstream, monkeypatch):
+    # PostgreSQL cannot compare JSON values, so DISTINCT over merge requests (approvers) fails there.
+    from sqlalchemy import event
+    with database.begin() as session:
+        index_build(session, settings, 12, 42)
+        index_merge_request(session, settings, 7, 12, 412)
+    statements: list[str] = []
+    engine = database.kw["bind"]
+    listener = lambda conn, cursor, statement, *args: statements.append(statement)  # noqa: E731
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        use_model(monkeypatch, "jira_fix")
+        response = execute_query(settings, QueryRequest(question="Which chart contains fix GVH1797?"), database)
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+    assert response.result["merge_requests"]
+    assert statements and not any("DISTINCT" in statement.upper() for statement in statements)
+
 def test_image_publication_indexes_verified_and_links_merge_request(database, settings, upstream):
     with database.begin() as session:
         mr, _ = index_merge_request(session, settings, 7, 12, 412)
