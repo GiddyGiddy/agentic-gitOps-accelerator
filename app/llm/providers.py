@@ -24,6 +24,17 @@ SYSTEM_PROMPT = (
     "and recommendations (an array of 1 to 4 nonempty strings, each at most 400 characters)."
 )
 
+CLASSIFY_PROMPT = (
+    "Classify the supplied unordered generic keywords as exactly one of "
+    "deployed_version, branch_comparison, jira_fix (which chart contains a fix), "
+    "release_origin (planned release or emergency hotfix), "
+    "full_traceability (trace a change through its lifecycle: merge request, approval, commit, image, "
+    "release bundle, deployment or runtime), or unsupported. "
+    "Choose full_traceability only when the keywords ask about the lifecycle or evidence chain of a change; "
+    "a plain question about which chart contains a fix is jira_fix. If ambiguous, use "
+    "unsupported. Do not infer resource names. Return JSON with only intent."
+)
+
 
 class AdvisoryProvider(Protocol):
     def generate(self, advisory: AdvisoryInput) -> AdvisoryOutput: ...
@@ -86,12 +97,7 @@ class OpenAICompatibleProvider:
         response = self.client.chat.completions.create(
             model=self.model,
             messages=[
-                {"role": "system", "content": (
-                    "Classify the supplied unordered generic keywords as exactly one of "
-                    "deployed_version, branch_comparison, jira_fix (which chart contains a fix), "
-                    "release_origin (planned release or emergency hotfix), or unsupported. If ambiguous, use "
-                    "unsupported. Do not infer resource names. Return JSON with only intent."
-                )},
+                {"role": "system", "content": CLASSIFY_PROMPT},
                 {"role": "user", "content": json.dumps({"keywords": keywords})},
             ],
             response_format={"type": "json_object"},

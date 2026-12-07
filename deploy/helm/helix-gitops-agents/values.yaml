@@ -1,5 +1,12 @@
 replicaCount: 1
 workerReplicaCount: 1
+# Set false only for the runtime canary, which deploys nothing but a digest-pinned idle pod.
+controlPlane:
+  enabled: true
+# An idle pod that runs the approved image so Argo CD can show which digest is
+# running. It has no service, secrets, service-account token or network listener.
+canary:
+  enabled: false
 gitlabPoller:
   enabled: false
 gitlabKeyVault:

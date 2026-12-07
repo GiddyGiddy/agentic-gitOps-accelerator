@@ -67,13 +67,134 @@ function addMessage(role, text) {
   return card;
 }
 
-function renderAnswer(card, answer) {
-  const title = document.createElement("p");
-  title.textContent = `${answer.intent.replaceAll("_", " ")} · Observed ${answer.observed_at}`;
-  card.append(title);
-  const result = document.createElement("pre");
-  result.textContent = JSON.stringify(answer.result, null, 2);
-  card.append(result);
+const LINK_LABELS = {
+  jira_tickets: "Jira reference", merge_request: "Merge request", merge_approval: "Approval",
+  source_commit: "Source commit", image_publication: "Image digest", chart_build: "Chart build (context)",
+  bundle: "Approved bundle", deployment: "Deployment", runtime: "Runtime observation",
+};
+const STATUS_LABELS = { verified: "Verified", claimed: "Claimed", unknown: "Unknown", conflicting: "Conflicting" };
+const STATUS_NOTES = {
+  verified: "independently corroborated", claimed: "declared, not independently verified",
+  unknown: "no evidence either way", conflicting: "observations contradict the declaration",
+};
+const TRACE_ANCHORS = ["digest", "commit_sha", "mr_iid", "image_tag", "jira_id"];
+// Selectors apply to one question only, so a later question is never silently turned into a trace.
+const ONE_SHOT_TRACE_FIELDS = ["digest", "commit_sha", "mr_iid", "image_tag", "image_repository", "through"];
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined && text !== null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function statusBadge(status) {
+  const known = Object.hasOwn(STATUS_LABELS, status) ? status : "unknown";
+  return element("span", STATUS_LABELS[known], `status-badge status-${known}`);
+}
+
+function formatEvidence(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (Array.isArray(value)) return value.length ? value.map(formatEvidence).join(", ") : "—";
+  if (typeof value === "object") {
+    return Object.entries(value).map(([key, item]) => `${key}: ${formatEvidence(item)}`).join("; ");
+  }
+  return String(value);
+}
+
+function renderEvidence(evidence) {
+  const entries = Object.entries(evidence || {});
+  if (!entries.length) return null;
+  const list = element("dl", null, "evidence-list");
+  for (const [key, value] of entries) {
+    list.append(element("dt", key.replaceAll("_", " ")), element("dd", formatEvidence(value)));
+  }
+  return list;
+}
+
+function renderOverall(result) {
+  const overall = result.overall;
+  const box = element("div", null, `trace-overall status-box-${overall.status}`);
+  const title = element("div", null, "trace-overall-title");
+  title.append(element("strong", "Overall"), statusBadge(overall.status));
+  box.append(title);
+  box.append(element("p", `Required through ${overall.through.replaceAll("_", " ")}: ${overall.required_stages.map((stage) => stage.replaceAll("_", " ")).join(" → ")}.`));
+  if (overall.status === "verified") {
+    box.append(element("p", "Every required link is verified."));
+  } else if (overall.blocking.length) {
+    const blockers = element("ul", null, "trace-blockers");
+    for (const item of overall.blocking) {
+      const line = element("li", `${LINK_LABELS[item.link] || item.link} is ${item.status}`);
+      blockers.append(line);
+    }
+    box.append(element("p", "Not verified because:"), blockers);
+  }
+  return box;
+}
+
+function traceCandidate(candidate) {
+  const form = $("#query-form");
+  if (candidate.application) {
+    form.elements.application.value = candidate.application;
+  } else {
+    TRACE_ANCHORS.forEach((name) => { form.elements[name].value = ""; });
+    if (candidate.digest) form.elements.digest.value = candidate.digest;
+    else if (candidate.mr_iid) form.elements.mr_iid.value = String(candidate.mr_iid);
+  }
+  form.elements.intent.checked = true;
+  form.elements.question.value = "Trace the selected change end to end";
+  form.requestSubmit();
+}
+
+function renderCandidates(result) {
+  const box = element("div", null, "trace-candidates");
+  box.append(element("strong", "Several matches — choose one"));
+  box.append(element("p", "The selectors match more than one record. Nothing was picked for you."));
+  for (const candidate of result.candidates) {
+    const label = candidate.application
+      ? `Environment ${candidate.application}`
+      : [candidate.mr_iid ? `MR !${candidate.mr_iid}` : null,
+        candidate.digest ? `${candidate.digest.slice(0, 19)}…` : null,
+        candidate.image_tag || null, candidate.commit_sha ? candidate.commit_sha.slice(0, 12) : null,
+      ].filter(Boolean).join(" · ");
+    const button = element("button", `Trace ${label}`, "candidate");
+    button.type = "button";
+    button.addEventListener("click", () => traceCandidate(candidate));
+    box.append(button);
+  }
+  return box;
+}
+
+function renderChain(result) {
+  const list = element("ol", null, "trace-chain");
+  for (const link of result.links) {
+    const item = element("li", null, `trace-link status-line-${link.status}${link.required ? "" : " optional"}`);
+    const head = element("div", null, "trace-link-head");
+    head.append(element("strong", LINK_LABELS[link.link] || link.link), statusBadge(link.status));
+    if (!link.required) head.append(element("span", "not required for this question", "trace-optional"));
+    item.append(head);
+    item.append(element("p", link.observed_at ? `Observed ${link.observed_at}` : "No observation recorded", "trace-time"));
+    const evidence = renderEvidence(link.evidence);
+    if (evidence) item.append(evidence);
+    item.title = STATUS_NOTES[link.status] || "";
+    list.append(item);
+  }
+  return list;
+}
+
+function renderTrace(card, answer) {
+  const result = answer.result;
+  const anchorValue = result.anchor.field === "application" ? result.anchor.value : String(result.anchor.value);
+  card.append(element("p", `full traceability · ${result.anchor.field.replaceAll("_", " ")} ${anchorValue} · Observed ${answer.observed_at}`));
+  card.append(renderOverall(result));
+  if (result.outcome === "not_found") {
+    card.append(element("p", "Nothing indexed matches these selectors. That does not prove the change does not exist; it may not be indexed or you may lack access.", "trace-note"));
+  }
+  if (result.outcome === "ambiguous") card.append(renderCandidates(result));
+  if (result.links.length) card.append(renderChain(result));
+}
+
+function renderLists(card, answer) {
   for (const [label, items] of [["Evidence", answer.evidence], ["Limitations", answer.limitations]]) {
     if (!Array.isArray(items) || !items.length) continue;
     const heading = document.createElement("strong");
@@ -99,6 +220,20 @@ function renderAnswer(card, answer) {
     }
     card.append(list);
   }
+}
+
+function renderAnswer(card, answer) {
+  if (answer.intent === "full_traceability") {
+    renderTrace(card, answer);
+  } else {
+    const title = document.createElement("p");
+    title.textContent = `${answer.intent.replaceAll("_", " ")} · Observed ${answer.observed_at}`;
+    card.append(title);
+    const result = document.createElement("pre");
+    result.textContent = JSON.stringify(answer.result, null, 2);
+    card.append(result);
+  }
+  renderLists(card, answer);
   card.scrollIntoView({ block: "nearest" });
 }
 
@@ -139,15 +274,35 @@ document.querySelectorAll("[data-example]").forEach((button) => button.addEventL
   $("#question").focus();
 }));
 
+document.querySelectorAll("[data-open-trace]").forEach((button) => button.addEventListener("click", () => {
+  $("#trace-options").open = true;
+  $("#trace-intent").checked = true;
+  $("#query-form").elements.digest.focus();
+}));
+
 $("#query-form").addEventListener("submit", (event) => {
   event.preventDefault();
   perform(async () => {
     const form = event.currentTarget;
     const values = formValues(form);
     const payload = Object.fromEntries(Object.entries(values).filter(([, value]) => value));
+    const traceRequested = payload.intent === "full_traceability"
+      || ["digest", "commit_sha", "mr_iid", "image_tag"].some((name) => payload[name]);
+    if (!payload.question) {
+      if (!traceRequested) throw new Error("Enter a question or name a trace selector.");
+      payload.question = "Trace the selected change end to end";
+    }
+    if (payload.mr_iid) {
+      payload.mr_iid = Number(payload.mr_iid);
+      if (!Number.isInteger(payload.mr_iid) || payload.mr_iid < 1) {
+        throw new Error("The merge request number must be a positive whole number.");
+      }
+    }
     const submit = form.querySelector('button[type="submit"]');
     addMessage("user", payload.question);
     form.elements.question.value = "";
+    ONE_SHOT_TRACE_FIELDS.forEach((name) => { form.elements[name].value = ""; });
+    form.elements.intent.checked = false;
     submit.disabled = true;
     try {
       const answer = await api("/query", { method: "POST", body: payload });

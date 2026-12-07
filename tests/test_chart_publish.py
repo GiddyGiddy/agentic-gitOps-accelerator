@@ -169,3 +169,74 @@ def test_publisher_version2_explicit_digest_and_invalid_inputs(publish):
     )
     assert bad.returncode != 0
     assert not (workdir / "gitops-provenance.json").exists()
+
+
+@pytest.fixture
+def deploy(publish):
+    run_publish, workdir = publish
+    image_digest = "sha256:" + "e" * 64
+    published = run_publish(
+        CHART_ENV_APPLICATION="helix-staging",
+        CHART_ENV_IMAGE_REPOSITORY="charts/agentic-gitops-staging",
+        CHART_ENV_CONFIG_PROJECT="Gideon/agentic-gitOps-accelerator",
+        CHART_ENV_IMAGE_DIGEST=image_digest,
+    )
+    assert published.returncode == 0, published.stderr
+
+    def run(**overrides):
+        env = os.environ.copy() | {
+            "CI_COMMIT_SHA": "a" * 40, "CI_PROJECT_PATH": "Gideon/agentic-gitOps-accelerator",
+            "BUNDLE_FINGERPRINT": "f" * 64,
+        } | overrides
+        return subprocess.run(
+            [SHELL, (ROOT / "scripts" / "deploy-evidence.sh").as_posix()],
+            cwd=workdir, env=env, text=True, capture_output=True,
+        )
+
+    return run, workdir, image_digest
+
+
+def test_deploy_evidence_declares_bundle_chart_image_and_revision_from_provenance(deploy):
+    from app.deployment_evidence import DeploymentEvidence
+    from app.agents.reconciliation_agent import parse_deploy_csv
+
+    run, workdir, image_digest = deploy
+    result = run()
+    assert result.returncode == 0, result.stderr
+    evidence = DeploymentEvidence.model_validate_json((workdir / "gitops-deploy-evidence.json").read_bytes())
+    assert evidence.bundle_fingerprint == "f" * 64
+    assert (evidence.application, evidence.config_revision) == ("helix-staging", "a" * 40)
+    assert evidence.chart_digest == "sha256:" + "c" * 64
+    assert evidence.image_digests == [image_digest]
+    entry = parse_deploy_csv((workdir / "deploy_output.csv").read_bytes())[0]
+    assert (entry.application, entry.chart_version) == ("helix-staging", "a" * 40)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"BUNDLE_FINGERPRINT": ""},
+        {"BUNDLE_FINGERPRINT": "F" * 64},
+        {"BUNDLE_FINGERPRINT": "f" * 63},
+        {"CI_COMMIT_SHA": "b" * 40},
+        {"DEPLOY_APPLICATION": "other-app"},
+        {"DEPLOY_APPLICATION": "bad name"},
+    ],
+)
+def test_deploy_evidence_refuses_unverifiable_inputs_without_artifacts(deploy, overrides):
+    run, workdir, _ = deploy
+    (workdir / "gitops-deploy-evidence.json").write_text("stale", encoding="utf-8")
+    result = run(**overrides)
+    assert result.returncode != 0
+    assert not (workdir / "gitops-deploy-evidence.json").exists()
+    assert not (workdir / "deploy_output.csv").exists()
+
+
+def test_deploy_evidence_requires_version2_provenance(deploy):
+    run, workdir, _ = deploy
+    provenance = workdir / "gitops-provenance.json"
+    provenance.write_text(provenance.read_text().replace('"schema_version":2', '"schema_version":1'), encoding="utf-8")
+    assert run().returncode != 0
+    provenance.unlink()
+    assert run().returncode != 0
+    assert not (workdir / "gitops-deploy-evidence.json").exists()

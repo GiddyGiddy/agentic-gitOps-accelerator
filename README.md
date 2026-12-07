@@ -374,6 +374,25 @@ not imply Argo CD observed it, and neither implies the image was running.
 Evidence is only processed in direct client mode, and an absent artifact
 records an observation without claims rather than failing.
 
+This repository's `deploy_release_staging` job (manual, after `publish_chart`)
+writes that evidence and the CSV from the version 2 chart provenance plus the
+approved bundle fingerprint you enter in `BUNDLE_FINGERPRINT`
+(`scripts/deploy-evidence.sh`). It changes nothing in any cluster; it only
+declares what was intended. Set `GITOPS_TRACEABILITY_DEPLOY_JOBS=deploy_release_staging`
+so the poller indexes it.
+
+To have a real workload to observe without touching the Helm-managed control
+plane, the chart has an opt-in **runtime canary** (`controlPlane.enabled=false`,
+`canary.enabled=true`, `image.digest` required): one idle pod that runs the
+approved image with no service, secrets, ports or service-account token.
+`deploy/staging/sync-runtime-canary.sh` points the Argo CD Application
+`helix-staging` (own project `runtime-canary`, destination `argocd-observed`,
+manual sync) at one approved commit and image digest. Sequence: approve the
+bundle, sync the canary, then run `deploy_release_staging`. The worker then
+compares the declared revision with Argo CD's reconciliation and the digest
+pinned in the pod specs with the approved digest. A pod running a pinned
+digest shows what the spec requests; it does not replace a signed attestation.
+
 
 ### Natural-language queries
 
@@ -390,6 +409,75 @@ traceability data and returns a result with an observation time, evidence
 links and limitations. The model does not receive the raw question or execute
 tools. For example, ask `Compare branches between main and release/VN1`.
 Unsupported or ambiguous wording is rejected.
+
+**Full traceability** answers "where did this change come from and where is it
+now?" by joining the traceability index along one chain: Jira reference → merge
+request and approval → source commit → image digest → approved bundle →
+deployment → runtime observation. It is deterministic: the model only
+classifies the question, never sees a selector, and never builds the answer.
+
+*Selectors.* Name exactly one anchor — `digest`, `commit_sha` (full 40 or 64
+hex characters), `mr_iid`, `image_tag` (only together with
+`image_repository`, because tags are mutable and not unique) or `jira_id` — or
+only an environment (`application`), which traces the latest bundle observed
+there. `image_repository` and `application` also narrow any anchor. Matching
+uses digests and full SHAs; a tag is resolved to a digest first and short SHAs
+are rejected. `digest`, `commit_sha`, `mr_iid` and `image_tag` start a trace on
+their own; `jira_id` and `application` are shared with the other intents, so
+set `"intent": "full_traceability"` to use them for a trace. The project must be
+identifiable (give `project` unless exactly one is allowlisted).
+
+*Authorization.* Every linked record is checked: merge requests, images and
+builds must belong to the authorized project; images must be in an allowlisted
+image repository (`GITOPS_BUNDLE_IMAGE_REPOSITORIES` or
+`GITOPS_TRACEABILITY_IMAGE_REPOSITORY`); bundles must belong to the authorized
+project and only their allowlisted environments are considered; deployments are
+shown only for allowlisted applications. Records outside that scope are not
+returned or counted, so they cannot be told apart from records that do not
+exist.
+
+*Status of each link.* Every link carries its evidence, an observation
+timestamp and one status: `verified` (independently corroborated when indexed
+or observed), `claimed` (declared but not independently verified — Jira text
+references, a bundle without a retained approval, a deployment whose Argo CD
+observation is not confirmed), `unknown` (no evidence either way — missing or
+unavailable data, including approval evidence that GitLab could not provide) or
+`conflicting` (observations contradict the declaration, such as a runtime image
+that is not the approved digest). Missing data is never turned into "no" or
+"verified".
+
+*Overall status.* `through` (default `runtime`) names the last stage the question
+needs: `merge_request`, `source_commit`, `image`, `bundle`, `deployment` or
+`runtime`. The overall status looks only at the links required up to that stage
+(plus the Jira link for Jira-anchored traces, which can therefore never be
+better than `claimed` without a Jira integration): it is `verified` only when
+every required link is verified, `conflicting` if any is, `unknown` if any is
+missing, and otherwise `claimed`. The response lists the blocking links, so an
+approved bundle, an Argo CD observation and a running image remain three
+separate claims.
+
+*Several or no matches.* The result's `outcome` is `resolved`, `ambiguous` or
+`not_found`. If the selectors match more than one chain (a tag that moved to a
+new digest, one Jira ID in several merge requests, a bundle deployed to several
+environments) nothing is picked: the candidates are returned and the console
+offers each as a button. `not_found` reports that nothing indexed matches, which
+does not prove the change does not exist.
+
+*Natural language.* Questions such as "Trace the lifecycle of commit
+`<full sha>` through its approved bundle to runtime" are classified as
+`full_traceability` from generic keywords only. The API then extracts selectors
+from the question text deterministically — full SHAs, digests, merge request
+numbers (`MR 412`, `!412`), configured Jira prefixes and allowlisted
+application names — and rejects questions that name none, name more than one of
+a kind, or name more than one anchor. An explicit request field is never
+overridden by question text; a different anchor named in the text makes the
+trace ambiguous and is rejected.
+
+The console (Query assistant → *Trace a change end to end*) accepts the same
+selectors and shows the chain with a status badge, timestamp and evidence per
+link and the overall verdict. Image tags are commit-derived and mutable and
+version tags such as `v1.4.2` are not published or indexed: the digest is the
+image identity.
 
 **Enable:** Queries are disabled by default. Configure:
 

@@ -67,6 +67,71 @@ def test_staging_application_uses_existing_overlays_and_digest():
     assert UUID(gitops_values["uiKeyVault"]["clientId"]).int != 0
 
 
+@pytest.mark.skipif(shutil.which("sh") is None, reason="POSIX shell is required")
+def test_canary_sync_script_validates_inputs_before_touching_the_cluster(tmp_path):
+    import os
+
+    calls = tmp_path / "calls.txt"
+    stdin_copy = tmp_path / "applied.yaml"
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text(
+        f"""#!/bin/sh
+echo "$@" >> '{calls.as_posix()}'
+if [ "$1" = apply ]; then cat > '{stdin_copy.as_posix()}'; fi
+""",
+        encoding="utf-8",
+    )
+    kubectl.chmod(0o755)
+    env = os.environ.copy() | {"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
+    script = (STAGING / "sync-runtime-canary.sh").as_posix()
+    commit, digest = "a" * 40, "sha256:" + "b" * 64
+    for bad in ({"COMMIT": "abc123", "IMAGE_DIGEST": digest}, {"COMMIT": commit, "IMAGE_DIGEST": "sha256:short"},
+                {"COMMIT": commit, "IMAGE_DIGEST": digest, "IMAGE_REPOSITORY": "bad repo"}):
+        refused = subprocess.run(["sh", script], env=env | bad, capture_output=True, text=True)
+        assert refused.returncode != 0
+    assert not calls.exists()
+    ok = subprocess.run(["sh", script], env=env | {"COMMIT": commit, "IMAGE_DIGEST": digest},
+                        capture_output=True, text=True)
+    assert ok.returncode == 0, ok.stderr
+    documents = [item for item in yaml.safe_load_all(stdin_copy.read_text()) if item]
+    project, application = documents
+    assert project["spec"]["clusterResourceWhitelist"] == []
+    assert project["spec"]["namespaceResourceWhitelist"] == [{"group": "apps", "kind": "Deployment"}]
+    assert application["spec"]["source"]["targetRevision"] == commit
+    parameters = {item["name"]: item["value"] for item in application["spec"]["source"]["helm"]["parameters"]}
+    assert parameters["image.digest"] == digest and parameters["canary.enabled"] == "true"
+    assert "automated" not in application["spec"]["syncPolicy"]
+    assert application["spec"]["destination"]["namespace"] == "argocd-observed"
+    assert commit in calls.read_text().splitlines()[-1]
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="Helm is not installed")
+def test_runtime_canary_renders_only_an_idle_digest_pinned_pod():
+    digest = "sha256:" + "a" * 64
+    base = ["helm", "template", "helix-staging", str(CHART), "--set", "controlPlane.enabled=false",
+            "--set", "canary.enabled=true", "--set-string", "image.repository=registry.example/app"]
+    result = subprocess.run(base + ["--set-string", f"image.digest={digest}"], capture_output=True, text=True, check=True)
+    resources = [item for item in yaml.safe_load_all(result.stdout) if item]
+    assert [(item["kind"], item["metadata"]["name"]) for item in resources] == [
+        ("Deployment", "helix-staging-runtime-canary")
+    ]
+    pod = resources[0]["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    assert container["image"] == f"registry.example/app@{digest}"
+    assert pod["automountServiceAccountToken"] is False
+    assert not {"ports", "env", "envFrom", "volumeMounts"} & set(container)
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert "volumes" not in pod
+    for extra in ([], ["--set-string", "image.digest=sha256:short"]):
+        refused = subprocess.run(base + extra, capture_output=True, text=True)
+        assert refused.returncode != 0 and "image.digest" in refused.stderr
+    beside = subprocess.run(
+        ["helm", "template", "helix", str(CHART), "--set", "canary.enabled=true", "--set-string", f"image.digest={digest}"],
+        capture_output=True, text=True,
+    )
+    assert beside.returncode != 0 and "controlPlane.enabled=false" in beside.stderr
+
+
 @pytest.mark.skipif(shutil.which("helm") is None, reason="Helm is not installed")
 def test_default_chart_does_not_mount_query_credentials():
     result = subprocess.run(["helm", "template", "helix", str(CHART)], capture_output=True, text=True, check=True)

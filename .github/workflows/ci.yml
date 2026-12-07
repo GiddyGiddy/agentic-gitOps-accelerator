@@ -96,6 +96,28 @@ jobs:
             echo "::error::API, worker and poller must use the pinned image."
             exit 1
           fi
+      - name: Validate runtime canary
+        shell: bash
+        run: |
+          set -euo pipefail
+          chart=deploy/helm/helix-gitops-agents
+          digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+          args=(--set controlPlane.enabled=false --set canary.enabled=true --set-string image.repository=example.azurecr.io/agentic-gitops-staging)
+          helm lint "$chart" "${args[@]}" --set-string "image.digest=$digest"
+          helm template helix-staging "$chart" "${args[@]}" --set-string "image.digest=$digest" > "$RUNNER_TEMP/canary.yaml"
+          grep -Fq "image: \"example.azurecr.io/agentic-gitops-staging@$digest\"" "$RUNNER_TEMP/canary.yaml"
+          if [[ $(grep -c '^kind:' "$RUNNER_TEMP/canary.yaml") -ne 1 ]]; then
+            echo "::error::The canary must render only its own Deployment."
+            exit 1
+          fi
+          if helm template helix-staging "$chart" "${args[@]}" > /dev/null 2>&1; then
+            echo "::error::The canary rendered without an image digest."
+            exit 1
+          fi
+          if helm template helix-staging "$chart" --set canary.enabled=true --set-string "image.digest=$digest" > /dev/null 2>&1; then
+            echo "::error::The canary rendered beside the control plane."
+            exit 1
+          fi
 
   pull-request-image:
     name: Build pull request image

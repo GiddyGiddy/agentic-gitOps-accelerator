@@ -11,11 +11,18 @@ from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import TypedDict
 
 from app.llm.providers import create_provider, validate_url
-from app.storage.models import TraceBuild, TraceDeployment, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket
+from app.storage.models import (
+    TraceBuild, TraceDeployment, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket,
+)
 from app.tools.argocd_client import ArgoCDClient
 from app.tools.gitlab_client import GitLabClient
 from app.traceability import jira_references, validate_traceability_settings
 from config.settings import Settings
+
+
+TraceStage = Literal["merge_request", "source_commit", "image", "bundle", "deployment", "runtime"]
+TRACE_STAGES: tuple[str, ...] = ("jira", "merge_request", "source_commit", "image", "bundle", "deployment", "runtime")
+TRACE_ANCHORS = ("digest", "commit_sha", "mr_iid", "image_tag", "jira_id")
 
 
 class QueryRequest(BaseModel):
@@ -27,6 +34,15 @@ class QueryRequest(BaseModel):
     to_ref: str | None = Field(default=None, min_length=1, max_length=200)
     jira_id: str | None = Field(default=None, min_length=1, max_length=64)
     chart_version: str | None = Field(default=None, min_length=1, max_length=128)
+    digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
+    commit_sha: str | None = Field(default=None, pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
+    mr_iid: int | None = Field(default=None, gt=0)
+    image_tag: str | None = Field(default=None, min_length=1, max_length=256)
+    image_repository: str | None = Field(
+        default=None, max_length=300, pattern=r"^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)+$",
+    )
+    intent: Literal["full_traceability"] | None = None
+    through: TraceStage | None = None
 
 
 class DeployedVersionResult(TypedDict):
@@ -143,10 +159,36 @@ class OriginResult(TypedDict):
     current_state_warning: str | None
 
 
+class TraceLink(TypedDict):
+    link: str
+    stage: str
+    required: bool
+    status: Literal["verified", "claimed", "unknown", "conflicting"]
+    evidence: dict
+    observed_at: str | None
+
+
+class TraceOverall(TypedDict):
+    status: Literal["verified", "claimed", "unknown", "conflicting"]
+    through: str
+    required_stages: list[str]
+    blocking: list[dict]
+
+
+class ArtifactTraceResult(TypedDict):
+    project: str
+    anchor: dict
+    filters: dict
+    outcome: Literal["resolved", "ambiguous", "not_found"]
+    overall: TraceOverall
+    links: list[TraceLink]
+    candidates: list[dict]
+
+
 class QueryResponse(BaseModel):
-    intent: Literal["deployed_version", "branch_comparison", "jira_fix", "release_origin"]
+    intent: Literal["deployed_version", "branch_comparison", "jira_fix", "release_origin", "full_traceability"]
     observed_at: datetime
-    result: DeployedVersionResult | BranchComparisonResult | JiraResult | OriginResult
+    result: DeployedVersionResult | BranchComparisonResult | JiraResult | OriginResult | ArtifactTraceResult
     evidence: list[str]
     limitations: list[str]
 
@@ -170,6 +212,9 @@ KEYWORDS = {
     "between", "and", "from", "to", "branch", "branches",
     "jira", "ticket", "fix", "package", "contained", "contains", "contain",
     "planned", "emergency", "hotfix", "release", "origin", "was",
+    "trace", "traced", "traceability", "lifecycle", "chain", "provenance", "evidence", "history",
+    "image", "digest", "commit", "approved", "approval", "merge", "merged", "mr", "bundle",
+    "running", "runtime", "environment", "built", "shipped",
     "not", "no", "dont", "do", "rollback", "delete", "promote", "update", "create",
 }
 REF = r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}"
@@ -492,10 +537,11 @@ def _jira_query(settings: Settings, request: QueryRequest, projects: set[str], f
         ).all()
         merge_requests = session.scalars(
             select(TraceMergeRequest)
-            .join(TraceMrTicket, TraceMrTicket.merge_request_id == TraceMergeRequest.id)
             .where(TraceMergeRequest.source == settings.gitlab_url.rstrip("/"),
-                   TraceMergeRequest.project_id == project_id, TraceMrTicket.jira_id == jira_id)
-            .distinct().order_by(TraceMergeRequest.mr_iid.desc()).limit(21)
+                   TraceMergeRequest.project_id == project_id,
+                   TraceMergeRequest.id.in_(
+                       select(TraceMrTicket.merge_request_id).where(TraceMrTicket.jira_id == jira_id)))
+            .order_by(TraceMergeRequest.mr_iid.desc()).limit(21)
         ).all()
         mr_locations = {
             record.id: list(session.scalars(
@@ -681,7 +727,27 @@ def execute_query(settings: Settings, request: QueryRequest,
         or settings.query_secret in other_secrets
     ):
         raise QueryError(503, "Query service is disabled or not fully configured")
+    if (
+        request.intent == "full_traceability"
+        or any(value is not None for value in (request.digest, request.commit_sha, request.mr_iid, request.image_tag))
+    ):
+        # Structured selectors identify the chain explicitly, so the model is never consulted.
+        if factory is None:
+            raise QueryError(503, "Traceability database is unavailable")
+        if request.from_ref or request.to_ref or request.chart_version:
+            raise QueryError(422, "Unexpected fields for traceability query")
+        from app.agents.trace_query import trace_query
+        return trace_query(settings, request, projects, applications, factory)
     intent = _model_intent(settings, request.question)
+    if intent != "full_traceability" and (request.image_repository or request.through):
+        raise QueryError(422, "image_repository and through apply to traceability queries only")
+    if intent == "full_traceability":
+        if factory is None:
+            raise QueryError(503, "Traceability database is unavailable")
+        if request.from_ref or request.to_ref or request.chart_version:
+            raise QueryError(422, "Unexpected fields for traceability query")
+        from app.agents.trace_query import fill_selectors, trace_query
+        return trace_query(settings, fill_selectors(settings, request, applications), projects, applications, factory)
     if intent == "deployed_version":
         if request.project or request.from_ref or request.to_ref or request.jira_id or request.chart_version:
             raise QueryError(422, "Unexpected comparison fields for deployed-version query")

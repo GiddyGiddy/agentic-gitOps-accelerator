@@ -1,3 +1,4 @@
+{{- if .Values.controlPlane.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -107,3 +108,4 @@ spec:
               secretProviderClass: {{ .Release.Name }}-harbor-reader
         {{- end }}
       {{- end }}
+{{- end }}
