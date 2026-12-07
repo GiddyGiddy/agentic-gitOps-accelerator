@@ -116,7 +116,7 @@ def build() -> str:
     add('<desc id="description">GitHub and GitLab CI publish an image to Azure Container Registry and Harbor. An AKS control '
         'plane with an API and console, event worker, poller, query agent, traceability indexer, bundles and PostgreSQL '
         'verifies the evidence chain from Jira reference to merge request, commit, image digest, approved bundle, '
-        'deployment and runtime observation. Argo CD is read only and syncs an idle runtime canary by manual action. '
+        'deployment and runtime observation. Argo CD is read only and syncs an idle runtime canary by manual action. Optional MCP read servers can replace direct client reads in the worker. '
         'Azure OpenAI only classifies generic keywords.</desc>')
     add('<defs>'
         f'<marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">'
@@ -159,10 +159,13 @@ def build() -> str:
     box("bundles", 840, 450, 380, 120, "Release bundles and rollback",
         ["Approved snapshots with fingerprint", "Human approval in the console", "Draft rollback MR only"],
         "optional", badge="OPT-IN")
-    box("preflight", 480, 620, 320, 96, "Preflight and promotion", ["Helm render CLI, wave policy helper", "CI only, not wired to the worker"],
+    box("preflight", 480, 620, 180, 96, "Preflight, promotion", ["Helm CLI, wave helper", "CI only, not wired"],
         "inactive", badge="NOT WIRED", dashed=True)
-    box("reconcile", 840, 620, 380, 96, "Reconciliation agent",
+    box("mcp", 680, 620, 200, 96, "MCP read servers", ["Worker reads GitLab, Argo CD", "Only when MCP mode is on"],
+        "optional", badge="OPTIONAL")
+    box("reconcile", 900, 620, 320, 96, "Reconciliation agent",
         ["Deploy CSV against Argo CD state", "Revision and runtime image claims"])
+    path([point("reconcile", "l", 0.5), point("mcp", "r", 0.5)], optional=True)
     box("postgres", 480, 780, 740, 110, "PostgreSQL", ["Inbox, audit ledger, checkpoints", "MRs and approvals, image and chart builds, "
         "bundles, deployments and claims", "Staging: in-cluster, test-only instance"], "data", icon_name="postgresql", icon_fill="#4169E1")
     path([point("worker", "b", 0.56), (670, 450)])  # dispatch to the indexer
