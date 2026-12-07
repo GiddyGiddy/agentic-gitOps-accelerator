@@ -33,9 +33,15 @@ spec:
     - server: https://kubernetes.default.svc
       namespace: $NAMESPACE
   clusterResourceWhitelist: []
+  # Argo CD only shows child resources the project permits; the ReplicaSet and Pod entries
+  # let the resource tree expose the running pods' images. The manifests contain only the Deployment.
   namespaceResourceWhitelist:
     - group: apps
       kind: Deployment
+    - group: apps
+      kind: ReplicaSet
+    - group: ""
+      kind: Pod
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Application
