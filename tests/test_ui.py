@@ -225,6 +225,10 @@ def test_console_form_exposes_every_selector_and_renders_the_chain_without_unsaf
             "jira_id", "application", "question"} <= names
     assert names <= set(QueryRequest.model_fields), "every console field must be a validated request field"
     assert "renderTrace" in script and "full_traceability" in script
+    one_shot = re.search(r"ONE_SHOT_TRACE_FIELDS = \[(.*?)\]", script).group(1)
+    cleared = set(re.findall(r'"(\w+)"', one_shot))
+    assert {"digest", "commit_sha", "mr_iid", "image_tag", "image_repository", "through"} == cleared <= names
+    assert "form.elements.intent.checked = false" in script
     for status in ("verified", "claimed", "unknown", "conflicting"):
         assert f"status-{status}" in css
     assert not any(token in script for token in ("innerHTML", "insertAdjacentHTML", "eval(", "document.write"))

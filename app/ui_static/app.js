@@ -78,6 +78,8 @@ const STATUS_NOTES = {
   unknown: "no evidence either way", conflicting: "observations contradict the declaration",
 };
 const TRACE_ANCHORS = ["digest", "commit_sha", "mr_iid", "image_tag", "jira_id"];
+// Selectors apply to one question only, so a later question is never silently turned into a trace.
+const ONE_SHOT_TRACE_FIELDS = ["digest", "commit_sha", "mr_iid", "image_tag", "image_repository", "through"];
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -299,6 +301,8 @@ $("#query-form").addEventListener("submit", (event) => {
     const submit = form.querySelector('button[type="submit"]');
     addMessage("user", payload.question);
     form.elements.question.value = "";
+    ONE_SHOT_TRACE_FIELDS.forEach((name) => { form.elements[name].value = ""; });
+    form.elements.intent.checked = false;
     submit.disabled = true;
     try {
       const answer = await api("/query", { method: "POST", body: payload });
