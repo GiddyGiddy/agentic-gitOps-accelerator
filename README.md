@@ -34,7 +34,8 @@ does not replace them or write directly to workload clusters.
 | Console | Entra-authenticated chat, bundle, rollback and approval views. Approver identity is the verified Entra actor, never a client field. |
 | Bundles and rollback | Optional approved bundles (chart and digest, environment configuration revision, image digests, verified image-build and MR references) support drift comparison. Rollback requires a separately authorized approval and enabled writes, and stages only a draft GitLab MR; it does not merge or deploy. |
 | Runtime canary | An opt-in chart mode that runs one idle pod from the approved image digest under a read-only Argo CD application, so the runtime link has a real workload to observe. It is not the control plane. |
-| Storage and integrations | PostgreSQL holds the inbox, ledger, checkpoints and the traceability tables. Direct clients are the default; optional MCP servers expose read-only tools. Key Vault CSI supplies worker, poller and API secrets. |
+| Storage and integrations | PostgreSQL holds the inbox, ledger, checkpoints and the traceability tables. Direct clients are the default. Key Vault CSI supplies worker, poller and API secrets. |
+| MCP read servers | Optional (`GITOPS_MCP_MODE=mcp`, off by default and off in staging). The worker reads MR diffs, deploy-job artifacts and Argo CD application state through three read-only MCP endpoints instead of the direct clients. Indexing, deployment evidence, queries, bundles, rollback and the Argo CD resource tree always use the direct clients. |
 
 ## Current Application Capabilities
 
