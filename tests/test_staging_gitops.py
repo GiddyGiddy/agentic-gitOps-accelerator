@@ -96,7 +96,9 @@ if [ "$1" = apply ]; then cat > '{stdin_copy.as_posix()}'; fi
     documents = [item for item in yaml.safe_load_all(stdin_copy.read_text()) if item]
     project, application = documents
     assert project["spec"]["clusterResourceWhitelist"] == []
-    assert project["spec"]["namespaceResourceWhitelist"] == [{"group": "apps", "kind": "Deployment"}]
+    assert project["spec"]["namespaceResourceWhitelist"] == [
+        {"group": "apps", "kind": "Deployment"}, {"group": "apps", "kind": "ReplicaSet"}, {"group": "", "kind": "Pod"},
+    ]
     assert application["spec"]["source"]["targetRevision"] == commit
     parameters = {item["name"]: item["value"] for item in application["spec"]["source"]["helm"]["parameters"]}
     assert parameters["image.digest"] == digest and parameters["canary.enabled"] == "true"
