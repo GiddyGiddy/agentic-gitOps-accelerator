@@ -180,8 +180,6 @@ start `.\.venv\Scripts\gitops-gitlab-poller.exe` in another terminal. Its first
 snapshot establishes a baseline rather than replaying existing MRs and tags.
 
 
-
-
 ## Configuration
 
 All settings use the `GITOPS_` prefix. See `config/settings.py` for defaults.
