@@ -6,7 +6,7 @@ from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.main import app, settings as api_settings
 from app.release_bundles import (
@@ -15,7 +15,9 @@ from app.release_bundles import (
 )
 from app.storage.db import create_database
 from app.storage.migrate import migrate
-from app.storage.models import AuditEvent, BundleApproval, ReleaseBundle
+from app.storage.models import (
+    AuditEvent, BundleApproval, ReleaseBundle, TraceImage, TraceMergeRequest, TraceMrTicket,
+)
 from app.traceability import index_build
 from config.settings import Settings
 
@@ -159,6 +161,63 @@ def draft(database, settings):
 def approve(database, settings, fingerprint):
     return approve_bundle(database, settings, fingerprint,
                           BundleApprovalRequest(actor="reviewer", request_id="approval-1"))
+
+
+def index_image_evidence(database):
+    with database.begin() as session:
+        mr = TraceMergeRequest(
+            source="https://gitlab.example", project_id=12, project_path="team/chart", event_id=1,
+            mr_iid=412, source_branch="feature/GVH1797-payment", target_branch="main",
+            source_commit_sha="9" * 40, merge_commit_sha=None, squash_commit_sha=BUILD_SHA,
+            merged_at="2026-12-01T10:00:00+00:00", approval_status="approved", approvers=["reviewer"],
+        )
+        session.add(mr)
+        session.flush()
+        session.add(TraceMrTicket(merge_request_id=mr.id, jira_id="GVH1797", location="title"))
+        session.add(TraceImage(
+            source="https://gitlab.example", project_id=12, project_path="team/chart", job_id=593,
+            pipeline_id=90, job_name="publish_image", commit_sha=BUILD_SHA, ref="main",
+            github_repository="GiddyGiddy/agentic-gitOps-accelerator", github_run_id=45654910389,
+            github_run_attempt=1, image_source="example.azurecr.io/agentic-gitops-staging",
+            image_destination="harbor.example/team/backend", image_tag=f"git-{BUILD_SHA[:12]}",
+            digest=IMAGE_DIGEST, provenance_path="image-provenance.json", manifest_sha256="0" * 64,
+            merge_request_id=mr.id,
+        ))
+
+
+def test_bundle_embeds_verified_image_build_and_mr_evidence(database, settings, upstream):
+    index_image_evidence(database)
+    bundle = draft(database, settings)
+    reference = bundle.manifest.image_builds[0]
+    assert (reference.repository, reference.digest) == ("team/backend", IMAGE_DIGEST)
+    assert (reference.gitlab_job_id, reference.commit_sha) == (593, BUILD_SHA)
+    assert (reference.github_repository, reference.github_run_id, reference.github_run_attempt) == (
+        "GiddyGiddy/agentic-gitOps-accelerator", 45654910389, 1)
+    assert reference.merge_request_iid == 412
+    assert reference.jira_ids == ["GVH1797"]
+    approved = approve(database, settings, bundle.fingerprint)
+    assert approved.status == "approved"
+    assert approved.fingerprint == bundle.fingerprint
+    reread = read_bundle(database, settings, bundle.fingerprint)
+    assert reread.approval.request_id == "approval-1"
+    assert reread.manifest.image_builds[0].digest == IMAGE_DIGEST
+
+
+def test_unindexed_image_yields_no_reference_and_lost_evidence_blocks_approval(database, settings, upstream):
+    plain = draft(database, settings)
+    assert plain.manifest.image_builds == []
+    index_image_evidence(database)
+    referenced = create_bundle(database, settings,
+                               BundleCreateRequest(project="team/chart", job_id=42, actor="manager"))
+    assert referenced.fingerprint != plain.fingerprint
+    assert referenced.manifest.image_builds
+    with database.begin() as session:
+        session.execute(delete(TraceImage))
+    with pytest.raises(BundleError) as error:
+        approve(database, settings, referenced.fingerprint)
+    assert error.value.status_code == 409
+    with database() as session:
+        assert session.scalars(select(BundleApproval)).all() == []
 
 
 def test_bundle_fingerprint_approval_and_idempotency(database, settings, upstream):

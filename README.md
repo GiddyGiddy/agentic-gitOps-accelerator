@@ -437,6 +437,24 @@ For example, merge this field into the existing artifact:
 
 Version 2 supports 1-20 unique applications, 1-50 images per environment and
 at most 100 images overall. The CI pipeline must supply the inventory.
+This repository's own chart publisher ([`scripts/publish-chart.sh`](scripts/publish-chart.sh))
+emits version 2 when `CHART_ENV_APPLICATION` and
+`CHART_ENV_IMAGE_REPOSITORY` are set (the `publish_chart` job sets them):
+the environment's `config_project`/`config_revision` default to the pipeline's
+project and commit, and the application image digest is resolved from Harbor
+for the commit-derived `git-<commit12>` tag (or taken from
+`CHART_ENV_IMAGE_DIGEST`), with credentials passed via a private curl config
+file, never on a command line. Without those variables it still emits
+version 1 with an empty fix list.
+
+When a bundled image digest matches an indexed image publication, the bundle
+manifest embeds an `image_builds` reference carrying the publish job ID, full
+commit SHA, GitHub repository/run/attempt, and — when the publication links to
+an indexed merged merge request — the MR IID and its ticket references. These
+references are part of the fingerprinted, approved snapshot; approval fails if
+the referenced publication evidence is no longer indexed or has changed
+identity. An image digest without an indexed publication produces no
+reference: absence of evidence is recorded as absence, not failure.
 
 Use the authenticated console, or a separately implemented trusted
 identity-verifying gateway for bundle creation and approval. The gateway must

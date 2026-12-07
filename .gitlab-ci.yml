@@ -38,6 +38,9 @@ publish_chart:
   environment:
     name: harbor-publish
   resource_group: harbor-chart-publish
+  variables:
+    CHART_ENV_APPLICATION: helix-staging
+    CHART_ENV_IMAGE_REPOSITORY: charts/agentic-gitops-staging
   rules:
     - if: '$CHART_PUBLISH_ENABLED == "true" && $CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push" && $CI_DEBUG_TRACE != "true"'
     - when: never

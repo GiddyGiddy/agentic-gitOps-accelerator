@@ -100,3 +100,72 @@ def test_publisher_rejects_failure_without_provenance(publish, overrides):
     result = run(**overrides)
     assert result.returncode != 0
     assert not (workdir / "gitops-provenance.json").exists()
+
+
+def _fake_curl(workdir, digest):
+    curl = workdir / "curl"
+    curl.write_text(
+        f"""#!/bin/sh
+set -eu
+config=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --config) config=$2; shift 2 ;;
+    -fsS) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
+grep -q 'user = "robot:test-secret"' "$config"
+test "$url" = 'https://harbor.giddyitsolutions.com/api/v2.0/projects/charts/repositories/agentic-gitops-staging/artifacts/git-aaaaaaaaaaaa'
+printf '{{"digest": "{digest}", "tags": [{{"name": "git-aaaaaaaaaaaa"}}]}}'
+""",
+        encoding="utf-8",
+    )
+    curl.chmod(0o755)
+
+
+def test_publisher_creates_version2_provenance_with_resolved_image_digest(publish):
+    run, workdir = publish
+    image_digest = "sha256:" + "b" * 64
+    _fake_curl(workdir, image_digest)
+    result = run(
+        CHART_ENV_APPLICATION="helix-staging",
+        CHART_ENV_IMAGE_REPOSITORY="charts/agentic-gitops-staging",
+        CI_PROJECT_PATH="Gideon/agentic-gitOps-accelerator",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "test-secret" not in result.stdout + result.stderr
+    manifest = BuildProvenance.model_validate(json.loads((workdir / "gitops-provenance.json").read_text()))
+    assert manifest.schema_version == 2
+    environment = manifest.environments[0]
+    assert environment.application == "helix-staging"
+    assert environment.config_project == "Gideon/agentic-gitOps-accelerator"
+    assert environment.config_revision == "a" * 40
+    assert environment.images[0].repository == "charts/agentic-gitops-staging"
+    assert environment.images[0].digest == image_digest
+
+
+def test_publisher_version2_explicit_digest_and_invalid_inputs(publish):
+    run, workdir = publish
+    explicit = "sha256:" + "e" * 64
+    result = run(
+        CHART_ENV_APPLICATION="helix-staging",
+        CHART_ENV_IMAGE_REPOSITORY="charts/agentic-gitops-staging",
+        CHART_ENV_CONFIG_PROJECT="group/config",
+        CHART_ENV_IMAGE_DIGEST=explicit,
+    )
+    assert result.returncode == 0, result.stderr
+    manifest = BuildProvenance.model_validate(json.loads((workdir / "gitops-provenance.json").read_text()))
+    assert manifest.environments[0].images[0].digest == explicit
+    assert manifest.environments[0].config_project == "group/config"
+    (workdir / "gitops-provenance.json").unlink()
+    (workdir / "gitops-provenance.json").write_text("stale", encoding="utf-8")
+    bad = run(
+        CHART_ENV_APPLICATION="helix-staging",
+        CHART_ENV_IMAGE_REPOSITORY="charts/agentic-gitops-staging",
+        CHART_ENV_CONFIG_PROJECT="group/config",
+        CHART_ENV_IMAGE_DIGEST="sha256:short",
+    )
+    assert bad.returncode != 0
+    assert not (workdir / "gitops-provenance.json").exists()
