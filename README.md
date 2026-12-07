@@ -391,6 +391,23 @@ links and limitations. The model does not receive the raw question or execute
 tools. For example, ask `Compare branches between main and release/VN1`.
 Unsupported or ambiguous wording is rejected.
 
+**Artifact traces** are anchored by exactly one explicit identifier instead of
+the question text and never consult the model: pass `digest`, `commit_sha`,
+`mr_iid` or `image_tag` to `/queries` (image tags are the commit-derived
+`git-<commit12>` form; version tags such as `v1.4.2` are not published or
+indexed — the digest is the identity). The response walks the indexed chain —
+source commit, merge request with its approval evidence, Jira ticket
+references, image publication (with GitHub run and artifact expiry), chart
+build, release bundle with its retained approval, deployment observation and
+runtime observation — and labels every link with its own timestamp and one of
+four statuses: `verified` (independently corroborated at indexing time),
+`claimed` (declared but not independently verified, such as ticket text
+references or an unapproved bundle), `unknown` (no evidence either way), or
+`conflicting` (observations contradict the declaration). The statuses are
+deliberately independent: an approved bundle does not make a deployment
+verified, and nothing marks an image as running without a runtime
+observation.
+
 **Enable:** Queries are disabled by default. Configure:
 
 1. `GITOPS_QUERY_ENABLED=true`, a dedicated `GITOPS_QUERY_SECRET`, and both

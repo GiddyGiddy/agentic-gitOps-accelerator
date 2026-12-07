@@ -359,6 +359,8 @@ def index_image_publication(session: Session, settings: Settings, project_id: in
         record = TraceImage(source=source, project_id=project_id, job_id=job_id,
                             merge_request_id=merge_request_id, **values)
         session.add(record)
+    expiry = job.get("artifacts_expire_at")
+    record.artifacts_expire_at = expiry[:64] if isinstance(expiry, str) and expiry else None
     session.flush()
     return record
 
@@ -453,6 +455,8 @@ def index_build(session: Session, settings: Settings, project_id: int, job_id: i
         build = TraceBuild(source=source, project_id=project_id, job_id=job_id, **values)
         session.add(build)
         session.flush()
+    expiry = job.get("artifacts_expire_at")
+    build.artifacts_expire_at = expiry[:64] if isinstance(expiry, str) and expiry else None
     existing = set(session.execute(select(TraceFix.jira_id, TraceFix.commit_sha, TraceFix.evidence_path).where(
         TraceFix.build_id == build.id,
     )).all())
