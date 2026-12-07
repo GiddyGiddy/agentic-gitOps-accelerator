@@ -20,5 +20,13 @@ class ArgoCDClient:
         response.raise_for_status()
         return response.json()
 
+    def resource_tree(self, name: str) -> dict:
+        response = self.client.get(f"applications/{quote(name, safe='')}/resource-tree")
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict):
+            raise ValueError("Argo CD returned an invalid resource tree")
+        return result
+
     def close(self) -> None:
         self.client.close()

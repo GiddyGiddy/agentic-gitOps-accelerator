@@ -209,6 +209,8 @@ Important variables:
 | `TRACEABILITY_IMAGE_REPOSITORY` | Exact Harbor image repository `project/repository` the publisher targets |
 | `TRACEABILITY_GITHUB_REPOSITORY` | Exact GitHub `owner/repo` whose workflow produced the digest evidence |
 | `TRACEABILITY_IMAGE_PROVENANCE_PATH` | Publish-job artifact path; default `image-provenance.json` |
+| `TRACEABILITY_DEPLOY_EVIDENCE_PATH` | Deploy-job evidence artifact path; default `gitops-deploy-evidence.json` |
+| `TRACEABILITY_RUNTIME_IMAGES` | Collect read-only pod image observations through Argo CD; default `false` |
 | `ARGOCD_URL`, `ARGOCD_TOKEN`, `ARGOCD_CA_CERT_FILE`, `ARGOCD_WEBHOOK_SECRET` | Read-only Argo CD API, optional trusted CA PEM path, and separate notification secret |
 | `DEPLOY_CSV_PATH` | Artifact path within a GitLab job, default `deploy_output.csv` |
 | `HARBOR_URL`, `HARBOR_USERNAME`, `HARBOR_PASSWORD` | Harbor read-only integration credentials |
@@ -339,6 +341,38 @@ running; backfill does not discover jobs or recreate missing artifacts.
 Deployment CSVs contain no digest, so they cannot prove which indexed package
 was deployed. Candidate Jira and release-origin answers can be incomplete;
 deployment origin remains unverified without stronger evidence.
+
+A `deploy_release_*` job may additionally publish a deployment evidence
+artifact at `GITOPS_TRACEABILITY_DEPLOY_EVIDENCE_PATH` declaring what the
+pipeline intended to deploy:
+
+```json
+{
+  "schema_version": 1,
+  "bundle_fingerprint": "5278d7de…(64 hex)…",
+  "application": "helix-staging",
+  "config_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "chart_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "image_digests": ["sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"]
+}
+```
+
+The worker validates the evidence against the referenced bundle (environment,
+configuration commit, chart and image digests must all match the stored,
+fingerprinted manifest; a contradiction fails the event) and records three
+**separate** claims on the deployment observation, because they are different
+statements: `bundle_status` says whether that fingerprint has a retained
+approval (`approved`, `not_approved`, or `unknown` when the bundle is not in
+this index); `config_revision_match` says whether Argo CD's observed
+reconciliation revision equalled the declared configuration commit at
+observation time; and, when `GITOPS_TRACEABILITY_RUNTIME_IMAGES` is enabled,
+`runtime_image_match` says whether a read-only look at the application's pod
+images through Argo CD's resource tree found the approved digests actually
+running (`match`, `mismatch`, or `unverified` when pods reference tags rather
+than digests — a tag cannot prove which digest ran). An approved bundle does
+not imply Argo CD observed it, and neither implies the image was running.
+Evidence is only processed in direct client mode, and an absent artifact
+records an observation without claims rather than failing.
 
 
 ### Natural-language queries

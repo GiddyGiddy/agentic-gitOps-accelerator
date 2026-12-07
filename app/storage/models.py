@@ -194,6 +194,15 @@ class TraceDeployment(Base):
     sync_status: Mapped[str | None] = mapped_column(String(64))
     health_status: Mapped[str | None] = mapped_column(String(64))
     comparison_revision: Mapped[str | None] = mapped_column(String(256))
+    bundle_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    declared_config_revision: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    declared_chart_digest: Mapped[str | None] = mapped_column(String(71), nullable=True)
+    declared_image_digests: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    evidence_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bundle_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    config_revision_match: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    runtime_images: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    runtime_image_match: Mapped[str | None] = mapped_column(String(16), nullable=True)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
