@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 
 from app.agents.reconciliation_agent import application_is_healthy, parse_deploy_csv
 from app.agents.routing_agent import routing_findings
+from app.deployment_evidence import evaluate_deployment_claims, fetch_deployment_evidence
 from app.llm.advisory import generate_advisory
 from app.llm.models import AdvisoryInput, FindingCategory
 from app.mcp.client import ReadOnlyMCPClient
@@ -102,6 +103,8 @@ def handle_event(session: Session, item: InboxEvent, settings: Settings) -> dict
         elif name.startswith("deploy_release_") and payload.get("build_status") == "success":
             project_id, job_id = int(payload["project_id"]), int(payload["build_id"])
             reference = f"{project_id}:{job_id}"
+            evidence: tuple | None = None
+            tree: dict | None = None
             if settings.mcp_mode == "mcp":
                 mcp = ReadOnlyMCPClient(settings)
                 deployments = parse_deploy_csv(mcp.artifact_file(project_id, job_id, settings.deploy_csv_path))
@@ -112,6 +115,10 @@ def handle_event(session: Session, item: InboxEvent, settings: Settings) -> dict
                     deployments = parse_deploy_csv(
                         gitlab.artifact_file(project_id, job_id, settings.deploy_csv_path)
                     )
+                    if settings.traceability_enabled:
+                        evidence = fetch_deployment_evidence(
+                            gitlab, project_id, job_id, settings.traceability_deploy_evidence_path
+                        )
                 finally:
                     gitlab.close()
                 argocd = ArgoCDClient(
@@ -119,6 +126,8 @@ def handle_event(session: Session, item: InboxEvent, settings: Settings) -> dict
                 )
                 try:
                     applications = [argocd.application(entry.application) for entry in deployments]
+                    if evidence is not None and settings.traceability_runtime_images:
+                        tree = argocd.resource_tree(evidence[0].application)
                 finally:
                     argocd.close()
             checks = [
@@ -126,17 +135,36 @@ def handle_event(session: Session, item: InboxEvent, settings: Settings) -> dict
                  "repository": entry.repository, "healthy": application_is_healthy(app, entry.chart_version)}
                 for entry, app in zip(deployments, applications)
             ]
+            claims: dict | None = None
+            if evidence is not None:
+                if evidence[0].application not in {entry.application for entry in deployments}:
+                    raise ValueError("Deployment evidence names an application absent from the deployment CSV")
+                claims = evaluate_deployment_claims(
+                    session, evidence[0], evidence[1],
+                    {entry.application: app for entry, app in zip(deployments, applications)}, tree,
+                )
             if settings.traceability_enabled:
                 for entry, app in zip(deployments, applications):
                     status = app.get("status", {})
                     sync, health = status.get("sync", {}), status.get("health", {})
+                    evidenced = claims if claims and claims["application"] == entry.application else {}
                     session.add(TraceDeployment(
                         source=settings.gitlab_url.rstrip("/"), event_id=item.id, project_id=project_id,
                         job_id=job_id, application=entry.application, chart_version=entry.chart_version,
                         repository=entry.repository, artifact_path=settings.deploy_csv_path, sync_status=sync.get("status"),
                         health_status=health.get("status"), comparison_revision=sync.get("revision"),
+                        bundle_fingerprint=evidenced.get("bundle_fingerprint"),
+                        declared_config_revision=evidenced.get("declared_config_revision"),
+                        declared_chart_digest=evidenced.get("declared_chart_digest"),
+                        declared_image_digests=evidenced.get("declared_image_digests"),
+                        evidence_sha256=evidenced.get("evidence_sha256"),
+                        bundle_status=evidenced.get("bundle_status"),
+                        config_revision_match=evidenced.get("config_revision_match"),
+                        runtime_images=evidenced.get("runtime_images"),
+                        runtime_image_match=evidenced.get("runtime_image_match"),
                     ))
-            result = {"status": "reconciled", "deployments": checks}
+            result = {"status": "reconciled", "deployments": checks,
+                      "deployment_evidence": claims if claims else {"status": "absent"}}
             if settings.llm_enabled:
                 category = (
                     FindingCategory.RECONCILIATION_HEALTHY if all(check["healthy"] for check in checks)

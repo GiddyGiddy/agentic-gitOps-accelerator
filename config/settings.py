@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     traceability_image_repository: str = ""
     traceability_github_repository: str = ""
     traceability_image_provenance_path: str = "image-provenance.json"
+    traceability_deploy_evidence_path: str = "gitops-deploy-evidence.json"
+    traceability_runtime_images: bool = False
     argocd_url: str = ""
     argocd_token: str = Field(default="", repr=False)
     argocd_ca_cert_file: str = ""

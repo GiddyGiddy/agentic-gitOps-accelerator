@@ -15,7 +15,8 @@ from app.storage.db import create_database
 from app.storage.inbox import enqueue
 from app.storage.migrate import migrate
 from app.storage.models import (
-    InboxEvent, TraceBuild, TraceDeployment, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket, TraceTag,
+    BundleApproval, InboxEvent, ReleaseBundle, TraceBuild, TraceDeployment, TraceFix, TraceImage,
+    TraceMergeRequest, TraceMrTicket, TraceTag,
 )
 from app.supervisor.graph import build_graph
 from app.tools.gitlab_client import GitLabClient
@@ -31,6 +32,8 @@ DIGEST = "sha256:" + "c" * 64
 MR_HEAD_SHA = "e" * 40
 SQUASH_SHA = "f" * 40
 IMAGE_DIGEST = "sha256:" + "d" * 64
+BUNDLE_FP = "7" * 64
+DEPLOY_CONFIG_SHA = "1" * 40
 
 
 def test_harbor_password_file_takes_precedence_and_rejects_invalid_values(tmp_path, monkeypatch):
@@ -445,12 +448,19 @@ def test_poll_failure_does_not_advance_job_baseline(database, settings):
     assert poll_build_jobs_once(database, settings, poller) == 1
 
 
+def _missing_artifact(path):
+    request = httpx.Request("GET", f"https://gitlab.example/{path}")
+    return httpx.HTTPStatusError("404", request=request, response=httpx.Response(404, request=request))
+
+
 def test_deployment_event_persists_csv_claim_and_argo_observation(database, settings, upstream, monkeypatch):
     class GitLab:
         def __init__(self, *args):
             pass
 
-        def artifact_file(self, project, job, path):
+        def artifact_file(self, project, job, path, *, max_bytes=None):
+            if path == "gitops-deploy-evidence.json":
+                raise _missing_artifact(path)
             return b"application,chart_version,repository\nviseca-prod,260801.5,repo/chart\n"
 
         def close(self):
@@ -481,6 +491,9 @@ def test_deployment_event_persists_csv_claim_and_argo_observation(database, sett
         assert (observation.application, observation.chart_version, observation.sync_status,
                 observation.health_status, observation.comparison_revision) == (
                     "viseca-prod", "260801.5", "OutOfSync", "Degraded", BUILD_SHA)
+        assert (observation.bundle_fingerprint, observation.bundle_status,
+                observation.config_revision_match, observation.runtime_image_match) == (None, None, None, None)
+        assert session.get(InboxEvent, event.id).result["deployment_evidence"] == {"status": "absent"}
     use_model(monkeypatch, "release_origin")
     response = execute_query(settings, QueryRequest(
         question="Was this deployment a planned release?", application="viseca-prod", chart_version="260801.5",
@@ -489,6 +502,112 @@ def test_deployment_event_persists_csv_claim_and_argo_observation(database, sett
     assert response.result["current_chart_observed"] is False
     assert response.result["deployment_origin"] == "unverified"
     assert any("/-/jobs/43/artifacts/file/deploy_output.csv" in link for link in response.evidence)
+
+
+def _deployment_fakes(monkeypatch, evidence_body, *, revision=DEPLOY_CONFIG_SHA, pod_images=None):
+    class GitLab:
+        def __init__(self, *args):
+            pass
+
+        def artifact_file(self, project, job, path, *, max_bytes=None):
+            if path == "gitops-deploy-evidence.json":
+                if evidence_body is None:
+                    raise _missing_artifact(path)
+                return json.dumps(evidence_body).encode()
+            return b"application,chart_version,repository\nviseca-prod,260801.5,repo/chart\n"
+
+        def close(self):
+            pass
+
+    class Argo:
+        def __init__(self, *args):
+            pass
+
+        def application(self, name):
+            return {"spec": {"source": {"targetRevision": "main"}}, "status": {
+                "sync": {"status": "Synced", "revision": revision}, "health": {"status": "Healthy"},
+            }}
+
+        def resource_tree(self, name):
+            assert name == "viseca-prod"
+            return {"nodes": [{"kind": "Pod", "images": pod_images or []}, {"kind": "Deployment"}]}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("app.worker.GitLabClient", GitLab)
+    monkeypatch.setattr("app.worker.ArgoCDClient", Argo)
+
+
+def _approved_bundle(database):
+    with database.begin() as session:
+        session.add(ReleaseBundle(fingerprint=BUNDLE_FP, created_by="manager", manifest={
+            "chart": {"digest": DIGEST},
+            "environments": [{"application": "viseca-prod", "config_revision": DEPLOY_CONFIG_SHA,
+                              "images": [{"repository": "team/backend", "digest": IMAGE_DIGEST}]}],
+        }))
+        session.add(BundleApproval(bundle_fingerprint=BUNDLE_FP, request_id="req-1", actor="manager"))
+
+
+def _evidence(**overrides):
+    body = {"schema_version": 1, "bundle_fingerprint": BUNDLE_FP, "application": "viseca-prod",
+            "config_revision": DEPLOY_CONFIG_SHA, "chart_digest": DIGEST, "image_digests": [IMAGE_DIGEST]}
+    body.update(overrides)
+    return body
+
+
+def test_deployment_evidence_records_three_distinct_claims(database, settings, upstream, monkeypatch):
+    _approved_bundle(database)
+    settings.traceability_runtime_images = True
+    _deployment_fakes(monkeypatch, _evidence(),
+                      pod_images=[f"harbor.example/team/backend@{IMAGE_DIGEST}"])
+    event, _ = enqueue(database, "test", "deploy-evidenced", {"kind": "job", "payload": {
+        "project_id": 12, "build_id": 43, "build_name": "deploy_release_emea", "build_status": "success",
+    }})
+    assert process_one(database, build_graph(InMemorySaver()), settings)
+    with database() as session:
+        stored = session.get(InboxEvent, event.id)
+        assert stored.status == "completed"
+        claims = stored.result["deployment_evidence"]
+        assert (claims["bundle_status"], claims["config_revision_match"], claims["runtime_image_match"]) == (
+            "approved", "match", "match")
+        observation = session.scalar(select(TraceDeployment))
+        assert observation.bundle_fingerprint == BUNDLE_FP
+        assert observation.declared_config_revision == DEPLOY_CONFIG_SHA
+        assert observation.declared_chart_digest == DIGEST
+        assert observation.declared_image_digests == [IMAGE_DIGEST]
+        assert (observation.bundle_status, observation.config_revision_match,
+                observation.runtime_image_match) == ("approved", "match", "match")
+        assert observation.runtime_images == [f"harbor.example/team/backend@{IMAGE_DIGEST}"]
+
+
+def test_deployment_evidence_distinguishes_weaker_claims(database, settings, upstream, monkeypatch):
+    settings.traceability_runtime_images = True
+    # Unknown bundle, drifted Argo CD revision, tag-only pods: every claim degrades independently.
+    _deployment_fakes(monkeypatch, _evidence(), revision="2" * 40,
+                      pod_images=["harbor.example/team/backend:v1"])
+    event, _ = enqueue(database, "test", "deploy-weak", {"kind": "job", "payload": {
+        "project_id": 12, "build_id": 43, "build_name": "deploy_release_emea", "build_status": "success",
+    }})
+    assert process_one(database, build_graph(InMemorySaver()), settings)
+    with database() as session:
+        stored = session.get(InboxEvent, event.id)
+        assert stored.status == "completed"
+        claims = stored.result["deployment_evidence"]
+        assert (claims["bundle_status"], claims["config_revision_match"], claims["runtime_image_match"]) == (
+            "unknown", "mismatch", "unverified")
+
+
+def test_conflicting_deployment_evidence_fails_the_event(database, settings, upstream, monkeypatch):
+    _approved_bundle(database)
+    _deployment_fakes(monkeypatch, _evidence(chart_digest="sha256:" + "9" * 64))
+    event, _ = enqueue(database, "test", "deploy-conflict", {"kind": "job", "payload": {
+        "project_id": 12, "build_id": 43, "build_name": "deploy_release_emea", "build_status": "success",
+    }})
+    assert process_one(database, build_graph(InMemorySaver()), settings)
+    with database() as session:
+        assert session.get(InboxEvent, event.id).status == "failed"
+        assert session.scalars(select(TraceDeployment)).all() == []
 
 
 def test_gitlab_build_api_uses_bounded_page_and_merge_base():
