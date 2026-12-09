@@ -181,7 +181,7 @@ def test_evaluation_measures_accuracy_clarification_and_unsupported_rates(monkey
         {"question": "Which chart contains {JIRA}?", "expect": "jira_fix"},
     ]
     no_jira = settings().model_copy(update={"traceability_jira_prefixes": ""})
-    report = query_metrics.evaluate_questions(no_jira, cases)
+    report = query_metrics.evaluate_questions(no_jira, cases, pace=0)
     assert report["evaluated"] == 4 and report["skipped_for_missing_configuration"] == 1
     assert report["intent_accuracy"] == 0.75 and report["clarification_rate"] == 0.25
     assert report["unsupported_rate"] == 0.25
@@ -192,7 +192,8 @@ def test_evaluation_measures_accuracy_clarification_and_unsupported_rates(monkey
 
 
 def test_evaluation_retries_a_transient_provider_failure_once_and_names_persistent_ones(monkeypatch):
-    monkeypatch.setattr(query_metrics.time, "sleep", lambda _: None)
+    pauses = []
+    monkeypatch.setattr(query_metrics.time, "sleep", pauses.append)
     calls = {"n": 0}
 
     class Provider:
@@ -212,6 +213,8 @@ def test_evaluation_retries_a_transient_provider_failure_once_and_names_persiste
     assert report["errors"] == 1 and report["intent_accuracy"] == 0.5
     assert report["misses"] == [{"question": "What changed?", "expected": "branch_comparison", "got": "error:RuntimeError"}]
     assert calls["n"] == 3  # one answer, then the failing question twice
+    # a pause before every question after the first, and a longer one before the retry
+    assert pauses == [query_metrics.EVALUATION_PACE_SECONDS, query_metrics.RETRY_PAUSE_SECONDS]
 
 
 def test_calibration_reports_profiles_but_refuses_to_call_a_few_deployments_enough(factory):

@@ -25,6 +25,8 @@ OUTCOME_KIND = "query_outcome"
 UNSUPPORTED_MESSAGE = "Question is unsupported or ambiguous"
 QUESTION_SET = Path(__file__).resolve().parent.parent / "config" / "question_set.yaml"
 PLACEHOLDERS = {"{SHA}": "a" * 40, "{MR}": "22", "{DIGEST}": "sha256:" + "b" * 64}
+EVALUATION_PACE_SECONDS = 1.5
+RETRY_PAUSE_SECONDS = 15
 
 
 def _outcome(status: int, message: str | None, response) -> str:
@@ -104,17 +106,23 @@ def _render(settings: Settings, text: str) -> str | None:
     return None if "{" in text else text
 
 
-def evaluate_questions(settings: Settings, cases: list[dict]) -> dict:
-    """Run each curated question through the real routing step (no handlers, nothing is looked up)."""
+def evaluate_questions(settings: Settings, cases: list[dict], pace: float = EVALUATION_PACE_SECONDS) -> dict:
+    """Run each curated question through the real routing step (no handlers, nothing is looked up).
+
+    Questions are paced because the model deployment is rate limited and may be shared; a limited call is
+    retried once after a longer pause and, if it still fails, reported by error type, not as a routing miss.
+    """
     results: Counter = Counter()
     misses: list[dict] = []
     skipped = 0
-    for case in cases:
+    for index, case in enumerate(cases):
         question = _render(settings, case["question"])
         if question is None:
             skipped += 1
             continue
-        got = _route(settings, question)
+        if index and pace:
+            time.sleep(pace)
+        got = _route(settings, question, pace)
         results[got] += 1
         results["correct"] += got == case["expect"]
         if got != case["expect"]:
@@ -130,7 +138,7 @@ def evaluate_questions(settings: Settings, cases: list[dict]) -> dict:
     }
 
 
-def _route(settings: Settings, question: str) -> str:
+def _route(settings: Settings, question: str, pace: float = EVALUATION_PACE_SECONDS) -> str:
     """The routing outcome for one question; a transient provider failure is retried once and named."""
     from app.agents.query_agent import QueryError, QueryRequest, _resolve_intent
     for attempt in range(2):
@@ -142,5 +150,5 @@ def _route(settings: Settings, question: str) -> str:
         except Exception as exc:
             if attempt:
                 return f"error:{type(exc).__name__}"
-            time.sleep(3)
+            time.sleep(RETRY_PAUSE_SECONDS if pace else 0)
     return "error:unreachable"

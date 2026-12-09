@@ -26,6 +26,13 @@ AGES = ("fresh", "recent", "old")
 HISTORIES = ("clean", "unhealthy", "thin")
 MAX_FACTS = 24
 IDENTIFIER_LIKE = re.compile(r"https?://|sha256|\b[0-9a-f]{7,}\b", re.IGNORECASE)
+# Recommendations are checks for a reviewer, never actions or process changes; the prompt asks for this
+# and this pattern enforces the clearest violations. It is a floor, not a complete policy.
+ACTION_VERBS = re.compile(
+    r"\b(?:deploy|redeploy\w*|roll\s*back|rollback|approve|merge|promote|bypass\w*|skip\w*|increas\w*|decreas\w*|"
+    r"reduc\w*|rais(?:e|es|ing)|lower\w*|adopt\w*|introduc\w*|automat\w*|enabl\w*|disabl\w*|change\s+the)\b",
+    re.IGNORECASE,
+)
 
 
 def _vocabulary(task: str) -> frozenset[str]:
@@ -70,6 +77,8 @@ class FactsOutput(BaseModel):
     def validate_text(self):
         if IDENTIFIER_LIKE.search(" ".join([self.summary, *(item.text for item in self.recommendations)])):
             raise ValueError("Commentary must not contain URLs or identifiers")
+        if any(ACTION_VERBS.search(item.text) for item in self.recommendations):
+            raise ValueError("Recommendations must be checks, not actions or process changes")
         return self
 
 

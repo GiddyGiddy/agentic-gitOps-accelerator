@@ -63,6 +63,16 @@ def test_commentary_must_cite_only_supplied_facts_per_statement_and_contain_no_i
             FactsOutput(summary=text, recommendations=[statement()], cites=["overall:claimed"])
 
 
+def test_recommendations_must_be_checks_not_actions_or_process_changes():
+    for text in ("Consider increasing deployment frequency to improve history", "Deploy again to confirm",
+                 "Roll back the release", "Approve the bundle", "Enable automated promotion"):
+        with pytest.raises(ValueError):
+            FactsOutput(summary="s", cites=["overall:claimed"], recommendations=[statement(text=text)])
+    for text in ("Confirm the approved bundle matches the deployment.", "Investigate why recent deployments were unhealthy.",
+                 "Check the deployment history for the environment."):
+        assert FactsOutput(summary="s", cites=["overall:claimed"], recommendations=[statement(text=text)])
+
+
 def test_new_rubric_inputs_become_typed_facts():
     risk = assess_trace_risk(LINKS, environment="production", age="old", history=["Degraded", "Healthy", "Healthy"])
     facts = facts_from_trace({**trace_result(), "risk": risk})

@@ -117,7 +117,8 @@ def build() -> str:
         'plane with an API and console, event worker, poller, query agent, traceability indexer, bundles and PostgreSQL '
         'verifies the evidence chain from Jira reference to merge request, commit, image digest, approved bundle, '
         'deployment and runtime observation. Argo CD is read only and syncs an idle runtime canary by manual action. Optional MCP read servers can replace direct client reads in the worker. '
-        'Azure OpenAI only classifies generic keywords.</desc>')
+        'Azure OpenAI classifies generic keywords and identifier kinds and, in shadow mode, comments on coded facts; it never sees identifier values. '
+        'The query agent also explains unhealthy applications as incidents and weighs rollout risk with a deterministic rubric.</desc>')
     add('<defs>'
         f'<marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse">'
         f'<path d="M0 0 L9 4.5 L0 9 Z" fill="{LINE}"/></marker>'
@@ -152,7 +153,7 @@ def build() -> str:
         ["Webhooks, queries, bundles, rollback", "Entra sign-in, CSRF, verified approver"])
     box("poller", 480, 300, 180, 96, "GitLab poller", ["MRs, tags, jobs", "Instead of webhooks"], "optional", badge="OPTIONAL")
     box("routing", 680, 300, 240, 96, "Routing agent", ["MR diff against rules", "Advisory, not a merge gate"])
-    box("query", 950, 300, 270, 96, "Query agent", ["Deterministic evidence trace", "Model only classifies keywords"])
+    box("query", 950, 300, 270, 96, "Query agent", ["Trace, triage and risk rubric in code", "Model: keywords, never values"])
     box("indexer", 480, 450, 320, 120, "Traceability indexer",
         ["Verifies jobs, commits, Harbor digests", "MRs and approvals, images, charts", "Deployment evidence and claims"],
         "data", badge="OPT-IN")
@@ -185,7 +186,7 @@ def build() -> str:
     group(1280, 100, 450, 830, "OPERATORS, IDENTITY AND OBSERVED ENVIRONMENT")
     box("operator", 1310, 150, 390, 84, "Release operator", ["Queries, reviews and approves bundles", "Reads evidence in the console"], "external", icon_name="azure-users")
     box("entra", 1310, 262, 390, 70, "Microsoft Entra ID", ["Sign-in and approver identity"], "azure", icon_name="microsoft-entra-id")
-    box("openai", 1310, 360, 390, 84, "Azure OpenAI", ["Intent label from generic keywords", "Never sees selectors or source"], "azure", icon_name="azure-openai")
+    box("openai", 1310, 360, 390, 84, "Azure OpenAI", ["Intent from keywords and identifier kinds", "Shadow commentary on coded facts only"], "azure", icon_name="azure-openai")
     box("vault", 1310, 472, 390, 70, "Azure Key Vault", ["GitLab, Harbor and Argo CD secrets via CSI mount"], "azure", icon_name="azure-key-vault")
     box("argocd", 1310, 620, 390, 96, "Argo CD (read-only reader)",
         ["Application helix-staging", "Config revision and resource tree"], "external", icon_name="argo-cd")
