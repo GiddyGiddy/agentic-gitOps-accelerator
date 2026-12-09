@@ -1,0 +1,95 @@
+"""Typed advisory facts: the model explains a closed set of enum facts and must cite them.
+
+The facts are built in code from the deterministic result. They are drawn from a closed vocabulary
+(link names, statuses, states, cause codes), so a fact can never carry free text, an identifier, a
+path or a URL. The model returns commentary plus ``cites``; an output that cites a fact it was not
+given, or that contains identifier-like text, is rejected and the deterministic result stands alone.
+"""
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.risk import LINK_LABELS
+
+STATUSES = ("verified", "claimed", "unknown", "conflicting")
+LEVELS = ("low", "medium", "high", "unknown")
+STATES = ("healthy", "out_of_sync", "degraded", "progressing", "missing", "unknown")
+POSSIBLE_CAUSES = (
+    "image_pull_failure", "image_referenced_by_tag", "argocd_reported_error", "sync_operation_failed",
+    "resources_absent", "live_state_differs",
+)
+CONFIRMED_CAUSES = ("revision_differs_from_approved",)
+MAX_FACTS = 24
+IDENTIFIER_LIKE = re.compile(r"https?://|sha256|\b[0-9a-f]{7,}\b", re.IGNORECASE)
+
+
+def _vocabulary(task: str) -> frozenset[str]:
+    if task == "traceability":
+        facts = {f"overall:{status}" for status in STATUSES} | {f"risk:{level}" for level in LEVELS}
+        facts |= {f"link:{name}:{status}" for name in LINK_LABELS for status in STATUSES}
+        return frozenset(facts)
+    facts = {f"state:{state}" for state in STATES} | {f"risk:{level}" for level in LEVELS}
+    facts |= {f"possible:{code}" for code in POSSIBLE_CAUSES} | {f"confirmed:{code}" for code in CONFIRMED_CAUSES}
+    facts |= {"unknown:missing_evidence", "unknown:stale_evidence"}
+    return frozenset(facts)
+
+
+class FactsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    task: Literal["traceability", "triage"]
+    facts: tuple[str, ...] = Field(min_length=1, max_length=MAX_FACTS)
+
+    @model_validator(mode="after")
+    def validate_facts(self):
+        if len(set(self.facts)) != len(self.facts) or not set(self.facts) <= _vocabulary(self.task):
+            raise ValueError("Facts must be unique members of the closed vocabulary")
+        return self
+
+
+class FactsOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    summary: str = Field(min_length=1, max_length=600)
+    recommendations: list[str] = Field(min_length=1, max_length=3)
+    cites: list[str] = Field(min_length=1, max_length=MAX_FACTS)
+
+    @model_validator(mode="after")
+    def validate_text(self):
+        if any(not value or len(value) > 300 for value in self.recommendations):
+            raise ValueError("Recommendations must be nonempty and at most 300 characters")
+        if IDENTIFIER_LIKE.search(" ".join([self.summary, *self.recommendations])):
+            raise ValueError("Commentary must not contain URLs or identifiers")
+        return self
+
+
+def check_citations(facts: FactsInput, output: FactsOutput) -> FactsOutput:
+    if not set(output.cites) <= set(facts.facts):
+        raise ValueError("Commentary cites a fact that was not supplied")
+    return output
+
+
+def facts_from_trace(result: dict) -> FactsInput | None:
+    risk = result.get("risk") or {}
+    facts = [f"overall:{result.get('overall', {}).get('status', 'unknown')}", f"risk:{risk.get('level', 'unknown')}"]
+    for link in result.get("links", []):
+        if link.get("required") and link.get("link") in LINK_LABELS:
+            facts.append(f"link:{link['link']}:{link.get('status')}")
+    return _typed("traceability", facts)
+
+
+def facts_from_incident(incident: dict) -> FactsInput | None:
+    risk = incident.get("risk") or {}
+    facts = [f"state:{incident.get('state', 'unknown')}", f"risk:{risk.get('level', 'unknown')}"]
+    facts += [f"possible:{cause.get('code')}" for cause in incident.get("possible_causes", [])]
+    facts += [f"confirmed:{cause.get('code')}" for cause in incident.get("confirmed_causes", [])]
+    statuses = {item.get("status") for item in incident.get("evidence", [])}
+    facts += [f"unknown:{status}_evidence" for status in ("missing", "stale") if status in statuses]
+    return _typed("triage", facts)
+
+
+def _typed(task: str, facts: list[str]) -> FactsInput | None:
+    try:
+        return FactsInput(task=task, facts=tuple(dict.fromkeys(facts)))  # type: ignore[arg-type]
+    except ValueError:
+        return None

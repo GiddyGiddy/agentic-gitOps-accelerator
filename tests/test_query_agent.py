@@ -25,7 +25,7 @@ def configured():
 
 def model(monkeypatch, intent):
     class Provider:
-        def classify_query(self, keywords):
+        def classify_query(self, keywords, slots=()):
             return QueryIntentOutput(intent=intent)
 
         def close(self):
@@ -142,7 +142,8 @@ def test_full_traceability_is_a_classifiable_intent_and_the_model_never_sees_sel
     system, user = body["messages"][0]["content"], body["messages"][1]["content"]
     assert "full_traceability" in system and "jira_fix" in system and "If ambiguous, use unsupported" in system
     assert json.loads(user) == {"keywords": [
-        "approved", "bundle", "commit", "in", "lifecycle", "of", "runtime", "the", "to", "trace"]}
+        "approved", "bundle", "commit", "in", "lifecycle", "of", "runtime", "the", "to", "trace"],
+        "slots": ["APPLICATION", "COMMIT_SHA"]}
     assert all(value not in user for value in (SHA, "viseca-prod", "model-token"))
     assert QueryIntentOutput(intent="full_traceability").intent == "full_traceability"
 

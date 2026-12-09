@@ -11,7 +11,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 from urllib.parse import quote, urlsplit
 
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
+
+from app.risk import RiskAssessment, assess_incident_risk
 
 STALE_AFTER = timedelta(minutes=30)
 MAX_TEXT = 240
@@ -61,6 +63,7 @@ class Incident(TypedDict):
     recommended_actions: list[Action]
     unknowns: list[str]
     limitations: list[str]
+    risk: NotRequired[RiskAssessment]
 
 
 def _text(value: object) -> str:
@@ -146,12 +149,14 @@ def build_incident(
         evidence.append({"kind": "argocd_application", "status": "missing", "observed_at": None,
                          "detail": reason, "links": _links(argocd_url, name, None, None)})
         action("refresh_evidence", "Check Argo CD access and that the application exists, then observe it again")
-        return {
+        missing: Incident = {
             "application": name, "state": "unknown", "observed_at": None, "sync_status": None,
             "health_status": None, "revision": None, "target_revision": None, "evidence": evidence,
             "possible_causes": [], "confirmed_causes": [], "recommended_actions": actions,
             "unknowns": unknowns, "limitations": list(LIMITATIONS),
         }
+        missing["risk"] = assess_incident_risk(missing)
+        return missing
 
     sync = _text(status.get("sync", {}).get("status")) or None
     health = _text(status.get("health", {}).get("status")) or None
@@ -265,9 +270,11 @@ def build_incident(
     if rollback_available and (confirmed or health in ("Degraded", "Missing") or degraded_resources):
         action("review_draft_rollback", "Review a draft rollback to the last approved bundle (it is never applied automatically)")
 
-    return {
+    incident: Incident = {
         "application": name, "state": "degraded" if degraded_resources else _state(sync, health), "observed_at": observed.isoformat() if observed else None,
         "sync_status": sync, "health_status": health, "revision": revision, "target_revision": target,
         "evidence": evidence, "possible_causes": possible, "confirmed_causes": confirmed,
         "recommended_actions": actions, "unknowns": unknowns, "limitations": list(LIMITATIONS),
     }
+    incident["risk"] = assess_incident_risk(incident)
+    return incident

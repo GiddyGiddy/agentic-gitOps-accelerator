@@ -202,7 +202,7 @@ def upstream(monkeypatch):
 
 def use_model(monkeypatch, intent):
     class Provider:
-        def classify_query(self, keywords):
+        def classify_query(self, keywords, slots=()):
             return QueryIntentOutput(intent=intent)
 
         def close(self):
@@ -831,7 +831,7 @@ def test_bundle_deployed_to_several_environments_requires_an_environment(databas
     ({"digest": IMAGE_DIGEST, "mr_iid": 412}, "exactly one"),
     ({"commit_sha": SQUASH_SHA, "jira_id": "GVH1797"}, "exactly one"),
     ({"image_tag": TAG}, "repository"),
-    ({"through": "runtime", "intent": "full_traceability"}, "Specify one of"),
+    ({"through": "runtime", "intent": "full_traceability"}, "Specify a full commit SHA"),
     ({"jira_id": "OTHER-1", "intent": "full_traceability"}, "configured Jira"),
 ])
 def test_incomplete_or_conflicting_selectors_are_rejected(database, settings, upstream, fields, message):
@@ -960,7 +960,7 @@ def test_model_classification_governs_routing_and_existing_intents_are_unchanged
 
 def test_trace_selectors_are_validated_at_the_request_boundary():
     for field, value in (("digest", "sha256:abc"), ("commit_sha", "3e9f462"), ("mr_iid", 0),
-                         ("image_repository", "Not A Repo"), ("through", "jira"), ("intent", "deployed_version")):
+                         ("image_repository", "Not A Repo"), ("through", "jira"), ("intent", "arbitrary_tool")):
         with pytest.raises(ValidationError):
             QueryRequest(question="trace", **{field: value})
 

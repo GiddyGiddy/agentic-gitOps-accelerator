@@ -287,7 +287,7 @@ def query_settings():
 
 def classify_as(monkeypatch, intent):
     class Provider:
-        def classify_query(self, keywords):
+        def classify_query(self, keywords, slots=()):
             Provider.keywords = keywords
             if intent is None:
                 raise AssertionError("the model must not be consulted")

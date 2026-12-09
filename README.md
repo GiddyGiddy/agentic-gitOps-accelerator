@@ -224,6 +224,7 @@ Important variables:
 | `TRACEABILITY_RUNTIME_IMAGES` | Collect read-only pod image observations through Argo CD; default `false` |
 | `TRIAGE_ENABLED` | Enable read-only deployment triage for allowlisted applications; default `false` |
 | `TRIAGE_POLL_SECONDS` | Worker poll interval for triage, `0` (default, off) or at least `30` |
+| `ADVISORY_MODE` | Model commentary on traceability and triage results: `off` (default), `shadow` (generate and audit as `advisory_shadow`, never returned) or `visible` (returned as labelled commentary). Needs the `LLM_*` settings |
 | `ARGOCD_URL`, `ARGOCD_TOKEN`, `ARGOCD_CA_CERT_FILE`, `ARGOCD_WEBHOOK_SECRET` | Read-only Argo CD API, optional trusted CA PEM path, and separate notification secret |
 | `DEPLOY_CSV_PATH` | Artifact path within a GitLab job, default `deploy_output.csv` |
 | `HARBOR_URL`, `HARBOR_USERNAME`, `HARBOR_PASSWORD` | Harbor read-only integration credentials |
@@ -767,6 +768,13 @@ For a future self-hosted model, select `GITOPS_LLM_PROVIDER=self_hosted`, set
 model identifier. The server must support Chat Completions, JSON mode and
 `max_completion_tokens`. HTTPS is mandatory except for explicitly enabled
 loopback-only development using `GITOPS_LLM_ALLOW_INSECURE_LOOPBACK=true`.
+
+#### Rollout risk, typed facts, shadow mode and clarification
+
+- **Risk rubric** (`app/risk.py`): trace results and triage incidents carry a deterministic, versioned `risk` (low, medium, high or unknown) with named factors and unknown inputs. It is separate from the overall verdict, never produced by a model, and its weights are judgment, not calibrated against past outcomes; it says so in every response.
+- **Typed facts** (`app/llm/facts.py`): with `GITOPS_ADVISORY_MODE` set, the model receives only coded facts from a closed vocabulary (for example `link:bundle:claimed`, `state:degraded`), never free text or identifiers. Its commentary must cite supplied facts only and contain no URLs or identifiers; otherwise it is dropped and the deterministic answer stands alone.
+- **Shadow mode**: `shadow` records each commentary as an `advisory_shadow` audit event without showing it; `shadow_report()` in `app/llm/advisory.py` summarises status counts, failure rate and cited facts so it can be reviewed by hand before switching to `visible`.
+- **Ambiguous questions**: the classifier also sees the *kinds* of identifiers present (`APPLICATION`, `MERGE_REQUEST`, `COMMIT_SHA`, `DIGEST`, `JIRA`), never their values. A question such as "viseca-prod?" or one with two plausible readings returns a `clarification` with buttons instead of a guess; choosing one resubmits the same question with an explicit `intent`, which skips the model. Every answer states how it was understood. Writes and unsupported questions are still refused.
 
 ### Preflight in your release pipeline
 

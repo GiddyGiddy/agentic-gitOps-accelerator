@@ -10,10 +10,22 @@ from azure.identity import ManagedIdentityCredential, WorkloadIdentityCredential
 from openai import OpenAI
 from pydantic import ValidationError
 
+from app.llm.facts import FactsInput, FactsOutput, check_citations
 from app.llm.models import AdvisoryInput, AdvisoryOutput, QueryIntentOutput
 from config.settings import Settings
 
 logger = logging.getLogger(__name__)
+
+FACTS_PROMPT = (
+    "You are a GitOps advisory assistant. The user message is JSON with a task and a list of facts. "
+    "Each fact is a code such as link:bundle:claimed, overall:unknown or state:degraded; you receive only codes, "
+    "never repository content. Write brief commentary for a human reviewer that explains what the "
+    "facts mean together and what to check next. Use only the supplied facts: do not invent "
+    "names, versions, identifiers, URLs, causes or results, do not state a cause as confirmed unless a "
+    "confirmed: fact says so, and do not tell anyone to bypass policy or deploy. Return JSON with exactly "
+    "three fields: summary (string, at most 600 characters), recommendations (1 to 3 strings, each at "
+    "most 300 characters) and cites (the exact fact codes your commentary relies on, at least one)."
+)
 
 SYSTEM_PROMPT = (
     "You are a GitOps advisory assistant. The user message contains only predefined finding "
@@ -34,14 +46,19 @@ CLASSIFY_PROMPT = (
     "Choose full_traceability only when the keywords ask about the lifecycle or evidence chain of a change; "
     "a plain question about which chart contains a fix is jira_fix. Choose deployment_triage only when the keywords "
     "ask about health, failure or sync problems, not which version is deployed. If ambiguous, use "
-    "unsupported. Do not infer resource names. Return JSON with only intent."
+    "unsupported. Do not infer resource names. The optional slots list names kinds of identifiers the "
+    "question contains (APPLICATION, MERGE_REQUEST, COMMIT_SHA, DIGEST, JIRA) without their values. "
+    "If two intents are both plausible, return the more likely as intent and the other as alternative; "
+    "otherwise omit alternative. Return JSON with intent and, only when needed, alternative."
 )
 
 
 class AdvisoryProvider(Protocol):
     def generate(self, advisory: AdvisoryInput) -> AdvisoryOutput: ...
 
-    def classify_query(self, keywords: list[str]) -> QueryIntentOutput: ...
+    def classify_query(self, keywords: list[str], slots: tuple[str, ...] = ()) -> QueryIntentOutput: ...
+
+    def explain_facts(self, facts: FactsInput) -> FactsOutput: ...
 
     def close(self) -> None: ...
 
@@ -95,12 +112,15 @@ class OpenAICompatibleProvider:
                 logger.warning("Model advisory failed validation; retrying once")
         raise RuntimeError("Advisory retry loop exhausted unexpectedly")
 
-    def classify_query(self, keywords: list[str]) -> QueryIntentOutput:
+    def classify_query(self, keywords: list[str], slots: tuple[str, ...] = ()) -> QueryIntentOutput:
+        payload: dict = {"keywords": keywords}
+        if slots:
+            payload["slots"] = list(slots)
         response = self.client.chat.completions.create(
             model=self.model,
             messages=[
                 {"role": "system", "content": CLASSIFY_PROMPT},
-                {"role": "user", "content": json.dumps({"keywords": keywords})},
+                {"role": "user", "content": json.dumps(payload)},
             ],
             response_format={"type": "json_object"},
             max_completion_tokens=80,
@@ -111,6 +131,30 @@ class OpenAICompatibleProvider:
         if message.refusal or not message.content:
             raise ValueError("Model refused or returned no content")
         return QueryIntentOutput.model_validate_json(message.content)
+
+    def explain_facts(self, facts: FactsInput) -> FactsOutput:
+        for attempt in range(2):
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": FACTS_PROMPT},
+                    {"role": "user", "content": json.dumps(facts.model_dump(mode="json"), sort_keys=True)},
+                ],
+                response_format={"type": "json_object"},
+                max_completion_tokens=500,
+            )
+            if not response.choices or response.choices[0].finish_reason != "stop":
+                raise ValueError("Model returned incomplete or empty output")
+            message = response.choices[0].message
+            if message.refusal or not message.content:
+                raise ValueError("Model refused or returned no content")
+            try:
+                return check_citations(facts, FactsOutput.model_validate_json(message.content))
+            except ValueError:
+                if attempt:
+                    raise
+                logger.warning("Model commentary failed validation; retrying once")
+        raise RuntimeError("Advisory retry loop exhausted unexpectedly")
 
     def close(self) -> None:
         try:
