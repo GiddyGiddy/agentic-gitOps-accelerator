@@ -150,3 +150,17 @@ nav{display:flex;overflow:auto}
 .chat-card{min-height:570px}
 }
 
+.triage-head{display:flex;align-items:center;gap:10px;margin:10px 0 0}
+.triage-head strong{display:inline;margin:0}
+.triage-state{display:inline-block;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase}
+.triage-state-healthy{background:#e5f6ec;color:#17703f;border:1px solid #bde5cc}
+.triage-state-out_of_sync,.triage-state-progressing{background:#fff3da;color:#8a5700;border:1px solid #f0d9a3}
+.triage-state-degraded,.triage-state-missing{background:#fde8e8;color:#a02424;border:1px solid #f3bcbc}
+.triage-state-unknown{background:#eef1f5;color:#54687d;border:1px solid #d9e0e8}
+.triage-section{margin:12px 0 0}
+.triage-list{margin:6px 0 0;padding-left:18px;font-size:12px;color:#33506b;line-height:1.6}
+.triage-empty{margin:4px 0 0;font-size:12px;color:#7a8ea3}
+.triage-chip{display:inline-block;padding:1px 7px;border-radius:10px;font-size:10px;font-weight:700;text-transform:uppercase;background:#eef1f5;color:#54687d}
+.triage-chip-observed{background:#e5f6ec;color:#17703f}
+.triage-chip-stale{background:#fff3da;color:#8a5700}
+.triage-chip-missing{background:#fde8e8;color:#a02424}

@@ -44,5 +44,5 @@ class AdvisoryOutput(BaseModel):
 class QueryIntentOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     intent: Literal[
-        "deployed_version", "branch_comparison", "jira_fix", "release_origin", "full_traceability", "unsupported",
+        "deployed_version", "branch_comparison", "jira_fix", "release_origin", "full_traceability", "deployment_triage", "unsupported",
     ]

@@ -29,9 +29,11 @@ CLASSIFY_PROMPT = (
     "deployed_version, branch_comparison, jira_fix (which chart contains a fix), "
     "release_origin (planned release or emergency hotfix), "
     "full_traceability (trace a change through its lifecycle: merge request, approval, commit, image, "
-    "release bundle, deployment or runtime), or unsupported. "
+    "release bundle, deployment or runtime), "
+    "deployment_triage (why an application is unhealthy, degraded, failing or out of sync), or unsupported. "
     "Choose full_traceability only when the keywords ask about the lifecycle or evidence chain of a change; "
-    "a plain question about which chart contains a fix is jira_fix. If ambiguous, use "
+    "a plain question about which chart contains a fix is jira_fix. Choose deployment_triage only when the keywords "
+    "ask about health, failure or sync problems, not which version is deployed. If ambiguous, use "
     "unsupported. Do not infer resource names. Return JSON with only intent."
 )
 

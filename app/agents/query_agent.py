@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import TypedDict
 
+from app.agents.triage_agent import Incident
 from app.llm.providers import create_provider, validate_url
 from app.storage.models import (
     TraceBuild, TraceDeployment, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket,
@@ -41,7 +42,7 @@ class QueryRequest(BaseModel):
     image_repository: str | None = Field(
         default=None, max_length=300, pattern=r"^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)+$",
     )
-    intent: Literal["full_traceability"] | None = None
+    intent: Literal["full_traceability", "deployment_triage"] | None = None
     through: TraceStage | None = None
 
 
@@ -186,9 +187,11 @@ class ArtifactTraceResult(TypedDict):
 
 
 class QueryResponse(BaseModel):
-    intent: Literal["deployed_version", "branch_comparison", "jira_fix", "release_origin", "full_traceability"]
+    intent: Literal[
+        "deployed_version", "branch_comparison", "jira_fix", "release_origin", "full_traceability", "deployment_triage",
+    ]
     observed_at: datetime
-    result: DeployedVersionResult | BranchComparisonResult | JiraResult | OriginResult | ArtifactTraceResult
+    result: DeployedVersionResult | BranchComparisonResult | JiraResult | OriginResult | ArtifactTraceResult | Incident
     evidence: list[str]
     limitations: list[str]
 
@@ -215,6 +218,8 @@ KEYWORDS = {
     "trace", "traced", "traceability", "lifecycle", "chain", "provenance", "evidence", "history",
     "image", "digest", "commit", "approved", "approval", "merge", "merged", "mr", "bundle",
     "running", "runtime", "environment", "built", "shipped",
+    "why", "unhealthy", "healthy", "degraded", "sync", "synced", "out", "failing", "failed", "broken",
+    "stuck", "problem", "health", "triage", "incident", "investigate",
     "not", "no", "dont", "do", "rollback", "delete", "promote", "update", "create",
 }
 REF = r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}"
@@ -712,6 +717,36 @@ def _origin_query(settings: Settings, request: QueryRequest, applications: set[s
     )
 
 
+def _triage_query(settings: Settings, application: str, factory: sessionmaker[Session] | None) -> QueryResponse:
+    """Observe the application now, read-only, and explain it as an incident; no model builds the answer."""
+    from app.triage import incident_for
+    validate_url(settings.argocd_url, azure=False)
+    try:
+        if factory is None:
+            incident = incident_for(None, settings, application)
+        else:
+            with factory() as session:
+                incident = incident_for(session, settings, application)
+    except Exception as exc:
+        raise QueryError(502, "Deployment triage could not be completed") from exc
+    links = [link for item in incident["evidence"] for link in item["links"]]
+    return QueryResponse(
+        intent="deployment_triage", observed_at=datetime.now(timezone.utc), result=incident,
+        evidence=list(dict.fromkeys(links)), limitations=incident["limitations"],
+    )
+
+
+def _structured_triage(settings: Settings, request: QueryRequest, applications: set[str],
+                       factory: sessionmaker[Session] | None) -> QueryResponse:
+    if (
+        request.project or request.from_ref or request.to_ref or request.jira_id or request.chart_version
+        or request.image_repository or request.through
+        or any(value is not None for value in (request.digest, request.commit_sha, request.mr_iid, request.image_tag))
+    ):
+        raise QueryError(422, "Unexpected fields for deployment triage")
+    return _triage_query(settings, _application(request, applications), factory)
+
+
 def execute_query(settings: Settings, request: QueryRequest,
                   factory: sessionmaker[Session] | None = None) -> QueryResponse:
     applications = _allowlist(settings.query_applications)
@@ -727,6 +762,8 @@ def execute_query(settings: Settings, request: QueryRequest,
         or settings.query_secret in other_secrets
     ):
         raise QueryError(503, "Query service is disabled or not fully configured")
+    if request.intent == "deployment_triage":
+        return _structured_triage(settings, request, applications, factory)
     if (
         request.intent == "full_traceability"
         or any(value is not None for value in (request.digest, request.commit_sha, request.mr_iid, request.image_tag))
@@ -748,6 +785,8 @@ def execute_query(settings: Settings, request: QueryRequest,
             raise QueryError(422, "Unexpected fields for traceability query")
         from app.agents.trace_query import fill_selectors, trace_query
         return trace_query(settings, fill_selectors(settings, request, applications), projects, applications, factory)
+    if intent == "deployment_triage":
+        return _structured_triage(settings, request, applications, factory)
     if intent == "deployed_version":
         if request.project or request.from_ref or request.to_ref or request.jira_id or request.chart_version:
             raise QueryError(422, "Unexpected comparison fields for deployed-version query")

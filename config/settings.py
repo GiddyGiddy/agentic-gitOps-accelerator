@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     traceability_image_provenance_path: str = "image-provenance.json"
     traceability_deploy_evidence_path: str = "gitops-deploy-evidence.json"
     traceability_runtime_images: bool = False
+    triage_enabled: bool = False
+    triage_poll_seconds: float = 0.0
     argocd_url: str = ""
     argocd_token: str = Field(default="", repr=False)
     argocd_ca_cert_file: str = ""
@@ -84,6 +86,13 @@ class Settings(BaseSettings):
     ui_entra_client_secret: str = Field(default="", repr=False)
     ui_entra_client_secret_file: str = ""
     ui_allowed_users: str = ""
+
+    @field_validator("triage_poll_seconds")
+    @classmethod
+    def triage_poll_is_off_or_at_least_thirty_seconds(cls, value: float) -> float:
+        if value != 0 and value < 30:
+            raise ValueError("GITOPS_TRIAGE_POLL_SECONDS must be 0 (off) or at least 30")
+        return value
 
     @property
     def approvers(self) -> set[str]:
