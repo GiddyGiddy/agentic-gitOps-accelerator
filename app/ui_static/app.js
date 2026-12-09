@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (selector) => document.querySelector(selector);
-const state = { session: null, bundle: null, rollback: null, rollbackRequest: null, waveRequest: null };
+const state = { session: null, bundle: null, rollback: null, rollbackRequest: null, waveRequest: null, context: null };
 const notice = $("#notice");
 
 function showError(error) {
@@ -287,6 +287,12 @@ function renderRisk(risk) {
     box.append(list);
   }
   box.append(element("p", `${risk.note} Rubric v${risk.rubric_version}, score ${risk.score}.`, "trace-time"));
+  if (risk.inputs) {
+    const parts = [`environment ${risk.inputs.environment}`];
+    if (risk.inputs.age) parts.push(`evidence ${risk.inputs.age}`);
+    if (risk.inputs.history) parts.push(`recent deployments ${risk.inputs.history}`);
+    box.append(element("p", `Inputs: ${parts.join(" · ")}`, "trace-time"));
+  }
   return box;
 }
 
@@ -294,10 +300,14 @@ function renderAdvisory(advisory) {
   if (!advisory) return null;
   const box = element("div", null, "advisory-box");
   box.append(element("strong", "Model commentary"), element("p", advisory.label, "trace-time"));
-  box.append(element("p", advisory.summary));
+  box.append(element("p", advisory.summary), element("p", `Based on: ${advisory.cites.join(", ")}`, "trace-time"));
   const list = element("ul", null, "triage-list");
-  advisory.recommendations.forEach((line) => list.append(element("li", line)));
-  box.append(list, element("p", `Based on: ${advisory.cites.join(", ")}`, "trace-time"));
+  advisory.recommendations.forEach((item) => {
+    const line = element("li", item.text);
+    line.append(element("span", ` (${item.cites.join(", ")})`, "trace-time"));
+    list.append(line);
+  });
+  box.append(list);
   return box;
 }
 
@@ -317,14 +327,55 @@ function renderClarification(card, answer, request) {
   card.append(box);
 }
 
+// What the answer was about, echoed back so a follow-up like "and its bundle?" can reuse it visibly.
+function contextFrom(answer) {
+  const result = answer.result;
+  if (answer.intent === "full_traceability" && result.outcome === "resolved") {
+    const context = {};
+    const { field, value } = result.anchor;
+    if (["mr_iid", "digest", "commit_sha"].includes(field)) context[field] = value;
+    const application = field === "application" ? value : result.filters && result.filters.application;
+    if (application) context.application = application;
+    return Object.keys(context).length ? context : null;
+  }
+  if (["deployment_triage", "deployed_version"].includes(answer.intent) && result.application) {
+    return { application: result.application };
+  }
+  return null;
+}
+
+function renderAlternatives(answer, request) {
+  if (!answer.alternatives || !answer.alternatives.length) return null;
+  const box = element("div", null, "alternatives");
+  box.append(element("span", "Not what you meant? ", "trace-time"));
+  for (const option of answer.alternatives) {
+    const button = element("button", option.label, "alternative");
+    button.type = "button";
+    button.addEventListener("click", () => {
+      const next = { ...request, intent: option.intent };
+      if (option.intent !== "full_traceability") {
+        ONE_SHOT_TRACE_FIELDS.forEach((name) => { delete next[name]; });
+      }
+      addMessage("user", option.label);
+      askQuery(next);
+    });
+    box.append(button);
+  }
+  return box;
+}
+
 function renderAnswer(card, answer, request) {
   if (answer.interpretation) card.append(element("p", answer.interpretation, "interpretation"));
+  if (answer.assumption) card.append(element("p", answer.assumption, "interpretation assumption"));
   if (answer.intent === "clarification") {
     renderClarification(card, answer, request);
     renderLists(card, answer);
     card.scrollIntoView({ block: "nearest" });
     return;
   }
+  state.context = contextFrom(answer);
+  const alternatives = renderAlternatives(answer, request);
+  if (alternatives) card.append(alternatives);
   if (answer.intent === "full_traceability") {
     renderTrace(card, answer);
   } else if (answer.intent === "deployment_triage") {
@@ -413,6 +464,7 @@ $("#query-form").addEventListener("submit", (event) => {
       }
     }
     const submit = form.querySelector('button[type="submit"]');
+    if (state.context) payload.context = state.context;
     addMessage("user", payload.question);
     form.elements.question.value = "";
     ONE_SHOT_TRACE_FIELDS.forEach((name) => { form.elements[name].value = ""; });

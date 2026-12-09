@@ -35,22 +35,38 @@ def response(intent, result):
 
 def test_facts_come_from_a_closed_vocabulary_and_never_carry_free_text():
     facts = facts_from_trace(trace_result())
-    assert facts.facts == ("overall:claimed", "risk:medium", "link:merge_request:verified", "link:bundle:claimed")
+    assert facts.facts == ("overall:claimed", "risk:medium", "link:merge_request:verified", "link:bundle:claimed",
+                           "env:unclassified")
     assert set(facts_from_incident(incident()).facts) >= {"state:degraded", "possible:image_pull_failure", "unknown:stale_evidence"}
     for bad in (("link:bundle:claimed", "link:bundle:claimed"), ("sha256:abc",), ("state:degraded",)):
         with pytest.raises(ValueError):
             FactsInput(task="traceability", facts=bad)
 
 
-def test_commentary_must_cite_only_supplied_facts_and_contain_no_identifiers():
+def statement(text="The bundle is claimed.", cites=("link:bundle:claimed",)):
+    return {"text": text, "cites": list(cites)}
+
+
+def test_commentary_must_cite_only_supplied_facts_per_statement_and_contain_no_identifiers():
     facts = FactsInput(task="traceability", facts=("overall:claimed", "link:bundle:claimed"))
-    good = FactsOutput(summary="The bundle is claimed.", recommendations=["Check the approval."], cites=["link:bundle:claimed"])
+    good = FactsOutput(summary="The bundle is claimed.", recommendations=[statement()], cites=["link:bundle:claimed"])
     assert check_citations(facts, good) is good
     with pytest.raises(ValueError):
         check_citations(facts, good.model_copy(update={"cites": ["link:runtime:verified"]}))
+    with pytest.raises(ValueError):
+        check_citations(facts, FactsOutput(summary="s", cites=["overall:claimed"],
+                                           recommendations=[statement(cites=["link:runtime:verified"])]))
+    with pytest.raises(ValueError):
+        FactsOutput(summary="s", cites=["overall:claimed"], recommendations=[statement(cites=[])])
     for text in ("See https://evil.example", "Commit deadbeef1 is bad", "digest sha256 mismatch"):
         with pytest.raises(ValueError):
-            FactsOutput(summary=text, recommendations=["ok"], cites=["overall:claimed"])
+            FactsOutput(summary=text, recommendations=[statement()], cites=["overall:claimed"])
+
+
+def test_new_rubric_inputs_become_typed_facts():
+    risk = assess_trace_risk(LINKS, environment="production", age="old", history=["Degraded", "Healthy", "Healthy"])
+    facts = facts_from_trace({**trace_result(), "risk": risk})
+    assert {"env:production", "age:old", "history:unhealthy"} <= set(facts.facts)
 
 
 def test_provider_sends_only_fact_codes_and_retries_once_on_an_uncited_answer(monkeypatch):
@@ -61,8 +77,8 @@ def test_provider_sends_only_fact_codes_and_retries_once_on_an_uncited_answer(mo
     from app.llm.providers import create_provider
     bodies = []
     contents = iter([
-        '{"summary":"s","recommendations":["r"],"cites":["link:runtime:verified"]}',
-        '{"summary":"s","recommendations":["r"],"cites":["overall:claimed"]}',
+        '{"summary":"s","cites":["overall:claimed"],"recommendations":[{"text":"r","cites":["link:runtime:verified"]}]}',
+        '{"summary":"s","cites":["overall:claimed"],"recommendations":[{"text":"r","cites":["overall:claimed"]}]}',
     ])
 
     def handle(request):
@@ -108,7 +124,8 @@ def fake_model(monkeypatch, outcome):
     return seen
 
 
-GENERATED = {"status": "generated", "content": {"summary": "s", "recommendations": ["r"], "cites": ["overall:claimed"]}}
+GENERATED = {"status": "generated", "content": {
+    "summary": "s", "cites": ["overall:claimed"], "recommendations": [{"text": "r", "cites": ["overall:claimed"]}]}}
 
 
 def test_off_never_calls_the_model_and_shadow_audits_without_returning_commentary(monkeypatch, factory):

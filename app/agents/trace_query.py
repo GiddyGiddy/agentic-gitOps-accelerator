@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.agents.query_agent import (
     TRACE_ANCHORS, TRACE_STAGES, QueryError, QueryRequest, QueryResponse, _allowlist, _build_link, _project,
 )
-from app.risk import assess_trace_risk
+from app.risk import HISTORY_WINDOW, age_bucket, assess_trace_risk, environment_class, production_applications
 from app.storage.models import (
     BundleApproval, ReleaseBundle, TraceBuild, TraceDeployment, TraceImage, TraceMergeRequest, TraceMrTicket,
 )
@@ -501,6 +501,25 @@ def _chain(ctx: _Ctx, request: QueryRequest, anchor: str, root: dict) -> tuple[l
     return links, urls, []
 
 
+def _risk_inputs(session: Session, settings: Settings, source: str, links: list[dict]) -> dict[str, Any]:
+    """Environment class, evidence age and recent outcomes for the deployment the chain reached, if any."""
+    deployment = next((link for link in links if link["link"] == "deployment" and link["status"] != "unknown"), None)
+    application = (deployment or {}).get("evidence", {}).get("application")
+    if not application:
+        return {}
+    observed = deployment.get("observed_at")
+    history = list(session.scalars(
+        select(TraceDeployment.health_status)
+        .where(TraceDeployment.source == source, TraceDeployment.application == application)
+        .order_by(TraceDeployment.id.desc()).limit(HISTORY_WINDOW)
+    ))
+    return {
+        "environment": environment_class(application, production_applications(settings)),
+        "age": age_bucket(datetime.fromisoformat(observed)) if observed else None,
+        "history": history,
+    }
+
+
 def trace_query(settings: Settings, request: QueryRequest, projects: set[str], applications: set[str],
                 factory: sessionmaker[Session]) -> QueryResponse:
     project = _project(request, projects)
@@ -530,6 +549,7 @@ def trace_query(settings: Settings, request: QueryRequest, projects: set[str], a
         "outcome": "resolved", "overall": {}, "links": [], "candidates": [],
     }
     evidence_urls: set[str] = set()
+    risk_inputs: dict[str, Any] = {}
     with factory() as session:
         ctx = _Ctx(
             session=session, settings=settings, source=source, project=project, applications=applications,
@@ -545,9 +565,10 @@ def trace_query(settings: Settings, request: QueryRequest, projects: set[str], a
         else:
             links, evidence_urls, environments = _chain(ctx, request, anchor, roots[0])
             result.update(links=links, overall=_overall(links, anchor, through))
+            risk_inputs = _risk_inputs(session, settings, ctx.source, links)
             if environments:
                 result.update(outcome="ambiguous", candidates=environments)
-    result["risk"] = assess_trace_risk(result["links"])
+    result["risk"] = assess_trace_risk(result["links"], **risk_inputs)
     return QueryResponse(
         intent="full_traceability", observed_at=datetime.now(timezone.utc), result=result,
         evidence=sorted(evidence_urls),

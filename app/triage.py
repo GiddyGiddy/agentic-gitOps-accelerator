@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.agents.triage_agent import Incident, build_incident
 from app.mcp.client import ReadOnlyMCPClient
+from app.risk import environment_class, production_applications
 from app.storage.models import AuditEvent, BundleApproval, ReleaseBundle
 from app.tools.argocd_client import ArgoCDClient
 from app.traceability import SHA
@@ -64,6 +65,7 @@ def incident_for(session: Session | None, settings: Settings, application: str) 
     return build_incident(
         application, observed, argocd_url=settings.argocd_url, fetch_error=error, tree=tree,
         expected_revision=revision, rollback_available=revision is not None,
+        environment=environment_class(application, production_applications(settings)),
     )
 
 def triage_application(session: Session, settings: Settings, application: str) -> dict:

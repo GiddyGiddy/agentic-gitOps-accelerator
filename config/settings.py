@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     triage_enabled: bool = False
     triage_poll_seconds: float = 0.0
     advisory_mode: Literal["off", "shadow", "visible"] = "off"
+    risk_production_applications: str = ""
     argocd_url: str = ""
     argocd_token: str = Field(default="", repr=False)
     argocd_ca_cert_file: str = ""

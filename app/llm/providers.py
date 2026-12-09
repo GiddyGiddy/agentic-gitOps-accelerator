@@ -23,8 +23,10 @@ FACTS_PROMPT = (
     "facts mean together and what to check next. Use only the supplied facts: do not invent "
     "names, versions, identifiers, URLs, causes or results, do not state a cause as confirmed unless a "
     "confirmed: fact says so, and do not tell anyone to bypass policy or deploy. Return JSON with exactly "
-    "three fields: summary (string, at most 600 characters), recommendations (1 to 3 strings, each at "
-    "most 300 characters) and cites (the exact fact codes your commentary relies on, at least one)."
+    "three fields: summary (string, at most 600 characters), cites (the exact fact codes the summary relies "
+    "on, at least one) and recommendations (1 to 3 objects, each with text, at most 300 characters, and cites, "
+    "the exact fact codes that recommendation relies on, at least one). A statement without a supplied fact "
+    "to cite must not be written."
 )
 
 SYSTEM_PROMPT = (
