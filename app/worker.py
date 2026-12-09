@@ -16,12 +16,15 @@ from app.llm.advisory import generate_advisory
 from app.llm.models import AdvisoryInput, FindingCategory
 from app.mcp.client import ReadOnlyMCPClient
 from app.storage.db import create_database
-from app.storage.models import Approval, AuditEvent, InboxEvent, OutboxAction, Release, TraceDeployment, TraceTag, utcnow
+from app.storage.models import (
+    Approval, AuditEvent, InboxEvent, OutboxAction, Release, TraceDeployment, TraceTag, utcnow,
+)
 from app.supervisor.graph import build_graph
 from app.supervisor.guardrails import PolicyViolation, require_approver
 from app.tools.argocd_client import ArgoCDClient
 from app.tools.gitlab_client import GitLabClient, IncompleteDiffError
 from app.traceability import SHA, build_job_names, image_job_names, index_build, index_image_publication, index_merge_request
+from app.triage import poll_triage, triage_application
 from config.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -202,6 +205,8 @@ def handle_event(session: Session, item: InboxEvent, settings: Settings) -> dict
         result = {"status": "approval_recorded", "wave": payload["wave"]}
     elif kind == "argocd":
         reference = payload["application"]
+        if settings.triage_enabled:
+            result = triage_application(session, settings, reference)
     else:
         raise ValueError(f"Unknown event kind: {kind}")
     session.add(AuditEvent(kind=kind, reference=reference, details=result))
@@ -334,11 +339,18 @@ def main() -> None:
             reject_event(factory, args.reject_event, args.reason)
             return
         url = settings.database_url.replace("postgresql+psycopg://", "postgresql://", 1)
+        next_triage = 0.0
         with PostgresSaver.from_conn_string(url) as saver:
             graph = build_graph(saver)
             while True:
                 did_work = process_one(factory, graph, settings)
                 dispatched = dispatch_one(factory, settings)
+                if settings.triage_enabled and settings.triage_poll_seconds and time.monotonic() >= next_triage:
+                    next_triage = time.monotonic() + settings.triage_poll_seconds
+                    try:
+                        poll_triage(factory, settings)
+                    except Exception:
+                        logger.exception("Deployment triage poll failed; will retry on the next interval")
                 if not did_work and not dispatched:
                     time.sleep(settings.worker_poll_seconds)
     finally:

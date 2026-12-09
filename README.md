@@ -27,6 +27,7 @@ does not replace them or write directly to workload clusters.
 | API, poller and event worker | The API authenticates and persists incoming webhooks; the optional poller observes GitLab and enqueues events directly. The worker processes the inbox, records audit results and checkpoints outcomes with LangGraph. Use polling or GitLab webhooks, not both. |
 | Routing agent | The event worker calls routing checks for MR events; findings are advisory, not GitLab merge gates. An incomplete GitLab diff skips routing for that MR (`routing_incomplete`) but does not stop traceability indexing. |
 | Reconciliation agent | The event worker compares deployment CSV observations with Argo CD application state and, for deployment evidence, records separate bundle, revision and runtime-image claims. |
+| Deployment triage | Opt-in (`GITOPS_TRIAGE_ENABLED`, default `false`). For an application in `GITOPS_QUERY_APPLICATIONS` the control plane reads Argo CD read-only and builds a structured incident: observed sync and health with timestamp, evidence with links to the Argo application and Git revision, **possible** causes kept apart from **confirmed** ones (only a second source, such as an approved bundle's configuration revision, can confirm), recommended actions (a draft rollback only when an approved bundle exists) and explicit unknowns for missing, stale or inaccessible evidence. It runs on Argo CD events, optionally on a poll (`GITOPS_TRIAGE_POLL_SECONDS`, `0` off or at least `30`; an incident is audited only when it changes), and on demand through the query agent and console ("Why is helix-staging unhealthy?", intent `deployment_triage`). Argo CD metadata alone cannot prove why an image pull failed, and Kubernetes events and registry state are not collected. It changes nothing in Git or the cluster, and the model only classifies the question; it never builds or explains the incident. |
 | Preflight agent | A separate Helm-rendering CLI for an independently isolated CI runner; not wired into the supervisor. |
 | Promotion agent | A policy helper, not an automated rollout and not wired into the supervisor. |
 | Traceability indexer | Verifies and stores merged MRs with approval evidence, image publications (GitHub evidence copied to Harbor by digest), chart builds, approved bundles and deployment evidence. Every fact is corroborated against another system at indexing time; this is not a signed attestation. |
@@ -221,6 +222,8 @@ Important variables:
 | `TRACEABILITY_IMAGE_PROVENANCE_PATH` | Publish-job artifact path; default `image-provenance.json` |
 | `TRACEABILITY_DEPLOY_EVIDENCE_PATH` | Deploy-job evidence artifact path; default `gitops-deploy-evidence.json` |
 | `TRACEABILITY_RUNTIME_IMAGES` | Collect read-only pod image observations through Argo CD; default `false` |
+| `TRIAGE_ENABLED` | Enable read-only deployment triage for allowlisted applications; default `false` |
+| `TRIAGE_POLL_SECONDS` | Worker poll interval for triage, `0` (default, off) or at least `30` |
 | `ARGOCD_URL`, `ARGOCD_TOKEN`, `ARGOCD_CA_CERT_FILE`, `ARGOCD_WEBHOOK_SECRET` | Read-only Argo CD API, optional trusted CA PEM path, and separate notification secret |
 | `DEPLOY_CSV_PATH` | Artifact path within a GitLab job, default `deploy_output.csv` |
 | `HARBOR_URL`, `HARBOR_USERNAME`, `HARBOR_PASSWORD` | Harbor read-only integration credentials |

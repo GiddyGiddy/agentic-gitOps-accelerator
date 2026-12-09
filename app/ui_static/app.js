@@ -222,9 +222,59 @@ function renderLists(card, answer) {
   }
 }
 
+function triageSection(title, items, empty, build) {
+  const box = element("div", null, "triage-section");
+  box.append(element("strong", title));
+  if (!items.length) {
+    box.append(element("p", empty, "triage-empty"));
+    return box;
+  }
+  const list = element("ul", null, "triage-list");
+  for (const item of items) {
+    const line = element("li");
+    build(line, item);
+    list.append(line);
+  }
+  box.append(list);
+  return box;
+}
+
+const TRIAGE_STATES = {
+  healthy: "Healthy", out_of_sync: "Out of sync", degraded: "Degraded",
+  progressing: "Progressing", missing: "Resources missing", unknown: "Unknown",
+};
+
+function renderTriage(card, answer) {
+  const incident = answer.result;
+  card.append(element("p", `deployment triage · ${incident.application} · Observed ${answer.observed_at}`));
+  const head = element("div", null, "triage-head");
+  const state = Object.hasOwn(TRIAGE_STATES, incident.state) ? incident.state : "unknown";
+  head.append(element("strong", "State"), element("span", TRIAGE_STATES[state], `triage-state triage-state-${state}`));
+  card.append(head);
+  card.append(element("p", `sync ${incident.sync_status || "unknown"} · health ${incident.health_status || "unknown"} · revision ${incident.revision || "unknown"}`, "trace-time"));
+  card.append(triageSection("Evidence", incident.evidence, "No evidence was collected.", (line, item) => {
+    line.append(element("span", item.status, `triage-chip triage-chip-${item.status}`), element("span", ` ${item.kind.replaceAll("_", " ")}: ${item.detail}`));
+    if (item.observed_at) line.append(element("span", ` (${item.observed_at})`, "trace-time"));
+  }));
+  card.append(triageSection("Confirmed causes", incident.confirmed_causes, "None confirmed. Argo CD alone rarely proves a cause.", (line, item) => {
+    line.append(element("strong", item.summary), element("span", ` — ${item.basis}`, "trace-time"));
+  }));
+  card.append(triageSection("Possible causes (not confirmed)", incident.possible_causes, "No possible cause was identified from the available evidence.", (line, item) => {
+    line.append(element("strong", item.summary), element("span", ` — based on ${item.basis}`, "trace-time"));
+  }));
+  card.append(triageSection("Recommended actions", incident.recommended_actions, "No action is needed.", (line, item) => {
+    line.append(element("span", item.summary));
+  }));
+  card.append(triageSection("Unknowns", incident.unknowns, "None recorded.", (line, item) => {
+    line.append(element("span", item));
+  }));
+}
+
 function renderAnswer(card, answer) {
   if (answer.intent === "full_traceability") {
     renderTrace(card, answer);
+  } else if (answer.intent === "deployment_triage") {
+    renderTriage(card, answer);
   } else {
     const title = document.createElement("p");
     title.textContent = `${answer.intent.replaceAll("_", " ")} · Observed ${answer.observed_at}`;
