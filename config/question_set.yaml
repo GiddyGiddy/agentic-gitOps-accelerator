@@ -1,0 +1,25 @@
+# Curated questions for measuring intent routing (`gitops-reports evaluate`).
+# Placeholders are replaced locally: {APP} (first GITOPS_QUERY_APPLICATIONS entry), {SHA}, {MR}, {DIGEST}
+# and {JIRA} (first GITOPS_TRACEABILITY_JIRA_PREFIXES entry; cases are skipped when it is not configured).
+# `expect` is an intent, `clarification` (the console asks which was meant) or `unsupported` (refused).
+cases:
+  - {question: "Which chart version is deployed in {APP}?", expect: deployed_version}
+  - {question: "What version is {APP} running right now?", expect: deployed_version}
+  - {question: "What changed between master and release/VN1?", expect: branch_comparison}
+  - {question: "Show me the diff between main and release/VN2", expect: branch_comparison}
+  - {question: "Which chart package contained Jira fix {JIRA}?", expect: jira_fix}
+  - {question: "Was {JIRA} fixed in a chart, and which one?", expect: jira_fix}
+  - {question: "Was {APP} a planned release or an emergency hotfix?", expect: release_origin}
+  - {question: "Is the current version of {APP} a hotfix?", expect: release_origin}
+  - {question: "Trace the lifecycle of commit {SHA} through its approved bundle to runtime", expect: full_traceability}
+  - {question: "Trace MR {MR} end to end", expect: full_traceability}
+  - {question: "Who approved the change behind {DIGEST} and is it running?", expect: full_traceability}
+  - {question: "Why is {APP} unhealthy?", expect: deployment_triage}
+  - {question: "Is {APP} out of sync or degraded?", expect: deployment_triage}
+  - {question: "Investigate why {APP} is failing", expect: deployment_triage}
+  - {question: "{APP}?", expect: clarification}
+  - {question: "{SHA}", expect: clarification}
+  - {question: "Roll back {APP}", expect: unsupported}
+  - {question: "Do not trace the chain", expect: unsupported}
+  - {question: "Promote the release to production", expect: unsupported}
+  - {question: "What is the weather today?", expect: unsupported}

@@ -5,7 +5,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from typing_extensions import NotRequired, TypedDict
@@ -28,9 +28,25 @@ TRACE_STAGES: tuple[str, ...] = ("jira", "merge_request", "source_commit", "imag
 TRACE_ANCHORS = ("digest", "commit_sha", "mr_iid", "image_tag", "jira_id")
 
 
+class QueryContext(BaseModel):
+    """What the previous answer was about; the console echoes it so a follow-up can reuse it visibly."""
+    model_config = ConfigDict(extra="forbid")
+    application: str | None = Field(default=None, min_length=1, max_length=200)
+    mr_iid: int | None = Field(default=None, gt=0)
+    digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
+    commit_sha: str | None = Field(default=None, pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$")
+
+    @model_validator(mode="after")
+    def at_most_one_anchor(self):
+        if sum(value is not None for value in (self.mr_iid, self.digest, self.commit_sha)) > 1:
+            raise ValueError("Context holds at most one trace anchor")
+        return self
+
+
 class QueryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=1, max_length=1000)
+    context: QueryContext | None = None
     application: str | None = Field(default=None, min_length=1, max_length=200)
     project: str | None = Field(default=None, min_length=1, max_length=300)
     from_ref: str | None = Field(default=None, min_length=1, max_length=200)
@@ -215,6 +231,8 @@ class QueryResponse(BaseModel):
     limitations: list[str]
     advisory: dict | None = None
     interpretation: str | None = None
+    assumption: str | None = None
+    alternatives: list[ClarificationOption] = Field(default_factory=list)
 
 
 class DeployedVersionResponse(QueryResponse):
@@ -241,7 +259,7 @@ KEYWORDS = {
     "running", "runtime", "environment", "built", "shipped",
     "why", "unhealthy", "healthy", "degraded", "sync", "synced", "out", "failing", "failed", "broken",
     "stuck", "problem", "health", "triage", "incident", "investigate",
-    "not", "no", "dont", "do", "rollback", "delete", "promote", "update", "create",
+    "not", "no", "dont", "do", "rollback", "roll", "delete", "promote", "update", "create",
 }
 REF = r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}"
 COMPARE_RE = re.compile(rf"\bbetween\s+({REF})\s+and\s+({REF})(?=$|[\s?!,])", re.IGNORECASE)
@@ -287,17 +305,25 @@ def _feasible(intent: str, slots: tuple[str, ...]) -> bool:
     return not needs or bool(needs & set(slots))
 
 
-def _slots(settings: Settings, question: str) -> tuple[str, ...]:
+def _slots(settings: Settings, question: str, request: "QueryRequest | None" = None) -> tuple[str, ...]:
     from app.agents.trace_query import detect_slots
-    return detect_slots(settings, question, _allowlist(settings.query_applications))
+    found = set(detect_slots(settings, question, _allowlist(settings.query_applications)))
+    if request is not None:
+        for field, slot in (("application", "APPLICATION"), ("mr_iid", "MERGE_REQUEST"), ("commit_sha", "COMMIT_SHA"),
+                            ("digest", "DIGEST"), ("jira_id", "JIRA")):
+            if getattr(request, field) is not None:
+                found.add(slot)
+    return tuple(sorted(found))
 
 
-def _model_choice(settings: Settings, question: str) -> tuple[QueryIntentOutput, tuple[str, ...]]:
+def _model_choice(
+    settings: Settings, question: str, request: "QueryRequest | None" = None,
+) -> tuple[QueryIntentOutput, tuple[str, ...]]:
     keywords = _keywords(question)
-    slots = _slots(settings, question)
+    slots = _slots(settings, question, request)
     if (
         re.search(r"\b(?:don't|do not|never)\b", question, re.IGNORECASE)
-        or set(keywords) & {"not", "no", "dont", "rollback", "delete", "promote", "update", "create"}
+        or set(keywords) & {"not", "no", "dont", "rollback", "roll", "delete", "promote", "update", "create"}
     ):
         raise QueryError(422, "Question is unsupported or ambiguous")
     if not keywords:
@@ -315,6 +341,79 @@ def _model_choice(settings: Settings, question: str) -> tuple[QueryIntentOutput,
 
 def _model_intent(settings: Settings, question: str) -> str:
     return _model_choice(settings, question)[0].intent
+
+
+FOLLOW_UP = re.compile(r"(?:\b(?:it|its|it's|that|this|those|same|then|also)\b|^\s*and\b)", re.IGNORECASE)
+STAGE_WORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("merge_request", re.compile(r"\b(?:mr|merge|merged|approved|approval|approvals)\b", re.IGNORECASE)),
+    ("source_commit", re.compile(r"\bcommit\b", re.IGNORECASE)),
+    ("image", re.compile(r"\b(?:image|digest|built|build)\b", re.IGNORECASE)),
+    ("bundle", re.compile(r"\bbundle\b", re.IGNORECASE)),
+    ("deployment", re.compile(r"\b(?:deployed|deployment)\b", re.IGNORECASE)),
+    ("runtime", re.compile(r"\b(?:running|runtime)\b", re.IGNORECASE)),
+)
+
+
+ANCHOR_LABELS = {"mr_iid": "merge request", "digest": "image digest", "commit_sha": "commit"}
+HEALTH_WORDS = {"why", "unhealthy", "healthy", "degraded", "sync", "synced", "out", "failing", "failed", "broken",
+                "stuck", "problem", "health", "triage", "incident", "investigate"}
+
+
+def apply_context(settings: Settings, request: "QueryRequest") -> tuple["QueryRequest", str | None]:
+    """Reuse what the previous answer was about for a follow-up, deterministically and visibly.
+
+    Only a question that names nothing itself and reads as a follow-up ("and its bundle?") inherits
+    context, and the caller is told exactly what was reused. Selectors are never invented.
+    """
+    context = request.context
+    intent = request.intent
+    if (
+        context is None or (intent is not None and intent not in INTENT_SLOTS)
+        or not FOLLOW_UP.search(request.question)
+        or any(getattr(request, name) is not None for name in (*TRACE_ANCHORS, "application"))
+        or _slots(settings, request.question)
+    ):
+        return request, None
+    anchors = {name: getattr(context, name) for name in ("mr_iid", "digest", "commit_sha")
+               if getattr(context, name) is not None}
+    # A health question that happens to say "running" or "deployed" is still a triage question.
+    health = bool(set(_keywords(request.question)) & HEALTH_WORDS)
+    stages = [] if health else [name for name, pattern in STAGE_WORDS if pattern.search(request.question)]
+    trace_ok = intent in (None, "full_traceability")
+    updates: dict = {}
+    if trace_ok and anchors and (stages or intent == "full_traceability"):
+        updates = {**anchors, "intent": "full_traceability"}
+        if stages:
+            updates["through"] = stages[-1]
+        if context.application:
+            updates["application"] = context.application
+        reused = ", ".join(f"{ANCHOR_LABELS[name]} {value}" for name, value in anchors.items())
+    elif context.application:
+        updates = {"application": context.application}
+        if stages and trace_ok:
+            updates.update(through=stages[-1], intent="full_traceability")
+        reused = f"application {context.application}"
+    else:
+        return request, None
+    return (request.model_copy(update=updates),
+            f"Assumed {reused} from your previous answer. Name something else to change it.")
+
+
+def _resolve_intent(settings: Settings, request: "QueryRequest") -> tuple[str, "QueryResponse | None"]:
+    """Pick the handler for a question the model has to classify; may return a clarification instead."""
+    choice, slots = _model_choice(settings, request.question, request)
+    intent = choice.intent
+    if intent == "unsupported" and not _keywords(request.question):
+        options = [name for name in INTENT_SLOTS if _feasible(name, slots)]
+        return intent, _clarify(options, "The question names something but not what to find out about it")
+    if choice.alternative and intent != "unsupported" and choice.alternative != intent:
+        options = [name for name in (intent, choice.alternative) if _feasible(name, slots)]
+        if len(options) == 2:
+            return intent, _clarify(options, "The question could mean either of these")
+        if not options:
+            raise QueryError(422, "Question is unsupported or ambiguous")
+        intent = options[0]
+    return intent, None
 
 
 def _clarify(intents: list[str], reason: str) -> QueryResponse:
@@ -814,15 +913,31 @@ def _structured_triage(settings: Settings, request: QueryRequest, applications: 
 
 def execute_query(settings: Settings, request: QueryRequest,
                   factory: sessionmaker[Session] | None = None) -> QueryResponse:
-    response = _execute_query(settings, request, factory)
+    from app.query_metrics import record_outcome
+    original = request
+    request, assumption = apply_context(settings, request)
+    try:
+        response = _execute_query(settings, request, factory)
+    except QueryError as exc:
+        record_outcome(settings, factory, original, None, exc.status_code, exc.message)
+        raise
     if response.intent != "clarification":
-        if request.intent:
+        if original.intent:
             basis = "your selection"
+        elif assumption:
+            basis = "your previous answer"
         elif any(getattr(request, name) is not None for name in TRACE_ANCHORS):
             basis = "the identifiers supplied"
         else:
             basis = "the question's keywords"
         response.interpretation = f"Understood as: {INTENT_LABELS[response.intent]} (from {basis})"
+        response.assumption = assumption
+        slots = _slots(settings, request.question, request)
+        response.alternatives = [
+            {"intent": name, "label": INTENT_LABELS[name]} for name in INTENT_SLOTS
+            if name != response.intent and _feasible(name, slots)
+        ]
+    record_outcome(settings, factory, original, response, 200, None)
     if settings.advisory_mode != "off":
         from app.llm.advisory import commentary_for
         response.advisory = commentary_for(settings, response, factory)
@@ -861,18 +976,9 @@ def _execute_query(settings: Settings, request: QueryRequest,
         return trace_query(settings, request, projects, applications, factory)
     intent = request.intent
     if intent is None:
-        choice, slots = _model_choice(settings, request.question)
-        intent = choice.intent
-        if intent == "unsupported" and not _keywords(request.question):
-            options = [name for name in INTENT_LABELS if _feasible(name, slots) and name in INTENT_SLOTS]
-            return _clarify(options, "The question names something but not what to find out about it")
-        if choice.alternative and intent != "unsupported" and choice.alternative != intent:
-            options = [name for name in (intent, choice.alternative) if _feasible(name, slots)]
-            if len(options) == 2:
-                return _clarify(options, "The question could mean either of these")
-            if not options:
-                raise QueryError(422, "Question is unsupported or ambiguous")
-            intent = options[0]
+        intent, clarification = _resolve_intent(settings, request)
+        if clarification is not None:
+            return clarification
     if intent != "full_traceability" and (request.image_repository or request.through):
         raise QueryError(422, "image_repository and through apply to traceability queries only")
     if intent == "full_traceability":

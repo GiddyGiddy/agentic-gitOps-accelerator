@@ -21,6 +21,9 @@ POSSIBLE_CAUSES = (
     "resources_absent", "live_state_differs",
 )
 CONFIRMED_CAUSES = ("revision_differs_from_approved",)
+ENVIRONMENTS = ("production", "other", "unclassified")
+AGES = ("fresh", "recent", "old")
+HISTORIES = ("clean", "unhealthy", "thin")
 MAX_FACTS = 24
 IDENTIFIER_LIKE = re.compile(r"https?://|sha256|\b[0-9a-f]{7,}\b", re.IGNORECASE)
 
@@ -29,8 +32,11 @@ def _vocabulary(task: str) -> frozenset[str]:
     if task == "traceability":
         facts = {f"overall:{status}" for status in STATUSES} | {f"risk:{level}" for level in LEVELS}
         facts |= {f"link:{name}:{status}" for name in LINK_LABELS for status in STATUSES}
+        facts |= {f"env:{value}" for value in ENVIRONMENTS} | {f"age:{value}" for value in AGES}
+        facts |= {f"history:{value}" for value in HISTORIES}
         return frozenset(facts)
     facts = {f"state:{state}" for state in STATES} | {f"risk:{level}" for level in LEVELS}
+    facts |= {f"env:{value}" for value in ENVIRONMENTS}
     facts |= {f"possible:{code}" for code in POSSIBLE_CAUSES} | {f"confirmed:{code}" for code in CONFIRMED_CAUSES}
     facts |= {"unknown:missing_evidence", "unknown:stale_evidence"}
     return frozenset(facts)
@@ -48,23 +54,29 @@ class FactsInput(BaseModel):
         return self
 
 
+class Recommendation(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    text: str = Field(min_length=1, max_length=300)
+    cites: list[str] = Field(min_length=1, max_length=MAX_FACTS)
+
+
 class FactsOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     summary: str = Field(min_length=1, max_length=600)
-    recommendations: list[str] = Field(min_length=1, max_length=3)
     cites: list[str] = Field(min_length=1, max_length=MAX_FACTS)
+    recommendations: list[Recommendation] = Field(min_length=1, max_length=3)
 
     @model_validator(mode="after")
     def validate_text(self):
-        if any(not value or len(value) > 300 for value in self.recommendations):
-            raise ValueError("Recommendations must be nonempty and at most 300 characters")
-        if IDENTIFIER_LIKE.search(" ".join([self.summary, *self.recommendations])):
+        if IDENTIFIER_LIKE.search(" ".join([self.summary, *(item.text for item in self.recommendations)])):
             raise ValueError("Commentary must not contain URLs or identifiers")
         return self
 
 
 def check_citations(facts: FactsInput, output: FactsOutput) -> FactsOutput:
-    if not set(output.cites) <= set(facts.facts):
+    """Every statement (the summary and each recommendation) must cite supplied facts only."""
+    supplied = set(facts.facts)
+    if not set(output.cites) <= supplied or any(not set(item.cites) <= supplied for item in output.recommendations):
         raise ValueError("Commentary cites a fact that was not supplied")
     return output
 
@@ -75,12 +87,17 @@ def facts_from_trace(result: dict) -> FactsInput | None:
     for link in result.get("links", []):
         if link.get("required") and link.get("link") in LINK_LABELS:
             facts.append(f"link:{link['link']}:{link.get('status')}")
+    inputs = risk.get("inputs") or {}
+    facts += [f"{prefix}:{inputs[key]}" for prefix, key in (("env", "environment"), ("age", "age"), ("history", "history"))
+              if inputs.get(key)]
     return _typed("traceability", facts)
 
 
 def facts_from_incident(incident: dict) -> FactsInput | None:
     risk = incident.get("risk") or {}
     facts = [f"state:{incident.get('state', 'unknown')}", f"risk:{risk.get('level', 'unknown')}"]
+    if (risk.get("inputs") or {}).get("environment"):
+        facts.append(f"env:{risk['inputs']['environment']}")
     facts += [f"possible:{cause.get('code')}" for cause in incident.get("possible_causes", [])]
     facts += [f"confirmed:{cause.get('code')}" for cause in incident.get("confirmed_causes", [])]
     statuses = {item.get("status") for item in incident.get("evidence", [])}

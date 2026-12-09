@@ -1,4 +1,4 @@
-from app.risk import RUBRIC_VERSION, assess_incident_risk, assess_trace_risk
+from app.risk import RUBRIC_VERSION, age_bucket, assess_incident_risk, assess_trace_risk, environment_class
 
 
 def link(name, status, required=True):
@@ -44,6 +44,49 @@ def test_no_resolved_chain_is_unknown_not_low():
 def test_assessment_is_reproducible():
     links = [link("bundle", "claimed"), link("runtime", "unknown")]
     assert assess_trace_risk(links) == assess_trace_risk([dict(item) for item in links])
+
+
+def verified():
+    return [link(name, "verified") for name in FULL]
+
+
+def test_production_and_unhealthy_history_and_old_evidence_each_add_a_named_factor():
+    risk = assess_trace_risk(verified(), environment="production", age="old", history=["Degraded", "Healthy", "Healthy"])
+    assert {factor["code"]: factor["points"] for factor in risk["factors"]} == {
+        "environment_production": 1, "evidence_old": 1, "recent_deployments_unhealthy": 2}
+    assert risk["level"] == "medium" and risk["inputs"] == {"environment": "production", "age": "old", "history": "unhealthy"}
+    two = assess_trace_risk(verified(), history=["Degraded", "Progressing", "Healthy"])
+    assert two["factors"][0]["points"] == 4 and "2 of the last 3" in two["factors"][0]["summary"]
+
+
+def test_clean_history_adds_nothing_and_thin_history_is_disclosed_not_penalised():
+    clean = assess_trace_risk(verified(), history=["Healthy"] * 3)
+    assert clean["level"] == "low" and clean["inputs"]["history"] == "clean"
+    thin = assess_trace_risk(verified(), history=["Healthy"])
+    assert thin["level"] == "low" and any("thin" in line for line in thin["unknown_inputs"])
+
+
+def test_change_size_is_reported_as_an_unknown_input_never_guessed():
+    assert any("Change size" in line for line in assess_trace_risk(verified())["unknown_inputs"])
+
+
+def test_environment_class_distinguishes_unconfigured_from_other():
+    assert environment_class("a", frozenset()) == "unclassified"
+    assert environment_class("a", frozenset({"b"})) == "other"
+    assert environment_class("b", frozenset({"b"})) == "production"
+
+
+def test_age_buckets():
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    assert [age_bucket(now - delta, now) for delta in (timedelta(minutes=5), timedelta(hours=5), timedelta(days=3))] == [
+        "fresh", "recent", "old"]
+    assert age_bucket(None) is None
+
+
+def test_production_raises_an_unhealthy_incident_but_not_a_healthy_one():
+    assert assess_incident_risk(incident("healthy"), environment="production")["level"] == "low"
+    assert assess_incident_risk(incident("out_of_sync"), environment="production")["score"] == 3
 
 
 def incident(state, confirmed=(), evidence=(), unknowns=()):

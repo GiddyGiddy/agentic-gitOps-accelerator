@@ -115,6 +115,7 @@ def build_incident(
     name: str, application: dict | None, *, argocd_url: str = "", now: datetime | None = None,
     fetch_error: FetchError | None = None, expected_revision: str | None = None,
     rollback_available: bool = False, stale_after: timedelta = STALE_AFTER, tree: dict | None = None,
+    environment: str = "unclassified",
 ) -> Incident:
     """Build the incident for one application.
 
@@ -155,7 +156,7 @@ def build_incident(
             "possible_causes": [], "confirmed_causes": [], "recommended_actions": actions,
             "unknowns": unknowns, "limitations": list(LIMITATIONS),
         }
-        missing["risk"] = assess_incident_risk(missing)
+        missing["risk"] = assess_incident_risk(missing, environment=environment)
         return missing
 
     sync = _text(status.get("sync", {}).get("status")) or None
@@ -276,5 +277,5 @@ def build_incident(
         "evidence": evidence, "possible_causes": possible, "confirmed_causes": confirmed,
         "recommended_actions": actions, "unknowns": unknowns, "limitations": list(LIMITATIONS),
     }
-    incident["risk"] = assess_incident_risk(incident)
+    incident["risk"] = assess_incident_risk(incident, environment=environment)
     return incident

@@ -674,6 +674,24 @@ def _statuses(response):
     return {link["link"]: link["status"] for link in response.result["links"]}
 
 
+def test_risk_weighs_environment_and_the_applications_recent_deployment_history(database, settings, upstream):
+    _index_chain(database, settings)
+    with database.begin() as session:
+        for event_id, health in ((100, "Degraded"), (101, "Healthy")):
+            session.add(TraceDeployment(
+                source="https://gitlab.example", event_id=event_id, project_id=12, job_id=44, application="viseca-prod",
+                chart_version="260801.4", repository="repo/chart", artifact_path="deploy_output.csv",
+                sync_status="Synced", health_status=health, evidence_sha256="0" * 64,
+            ))
+    production = settings.model_copy(update={"risk_production_applications": "viseca-prod"})
+    risk = _trace(production, database, digest=IMAGE_DIGEST).result["risk"]
+    assert risk["inputs"] == {"environment": "production", "age": "fresh", "history": "unhealthy"}
+    assert {factor["code"] for factor in risk["factors"]} == {"environment_production", "recent_deployments_unhealthy"}
+    assert risk["level"] == "medium" and risk["rubric_version"] == 2
+    # without the configuration the environment is unclassified, not assumed to be anything
+    assert _trace(settings, database, digest=IMAGE_DIGEST).result["risk"]["inputs"]["environment"] == "unclassified"
+
+
 def test_trace_complete_chain_is_verified_from_every_selector(database, settings, upstream):
     _index_chain(database, settings)
     response = _trace(settings, database, digest=IMAGE_DIGEST)
