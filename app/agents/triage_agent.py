@@ -111,13 +111,14 @@ def _state(sync: str | None, health: str | None) -> State:
 def build_incident(
     name: str, application: dict | None, *, argocd_url: str = "", now: datetime | None = None,
     fetch_error: FetchError | None = None, expected_revision: str | None = None,
-    rollback_available: bool = False, stale_after: timedelta = STALE_AFTER,
+    rollback_available: bool = False, stale_after: timedelta = STALE_AFTER, tree: dict | None = None,
 ) -> Incident:
     """Build the incident for one application.
 
     `expected_revision` is the configuration commit declared by an approved bundle or deployment
     evidence; it lets a revision mismatch be confirmed from two sources. `rollback_available` is
-    true only when an approved bundle exists to base a draft rollback on.
+    true only when an approved bundle exists to base a draft rollback on. `tree` is Argo CD's
+    resource tree, where pod-level health appears; the application object lists only synced resources.
     """
     now = now or datetime.now(timezone.utc)
     possible: list[Cause] = []
@@ -175,14 +176,28 @@ def build_incident(
         "links": links,
     })
 
-    resources = status.get("resources") if isinstance(status.get("resources"), list) else None
-    if resources is None:
-        unknowns.append("Argo CD reported no resource list, so per-resource health is unknown")
-    unhealthy = [
-        item for item in resources or []
-        if isinstance(item, dict) and isinstance(item.get("health"), dict)
-        and item["health"].get("status") in ("Degraded", "Missing")
-    ]
+    resources = status.get("resources") if isinstance(status.get("resources"), list) else []
+    nodes = tree.get("nodes") if isinstance(tree, dict) and isinstance(tree.get("nodes"), list) else None
+    if nodes is None:
+        unknowns.append("The Argo CD resource tree was not collected, so pod-level health is unknown")
+    unhealthy: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in [*resources, *(nodes or [])]:
+        if not (isinstance(item, dict) and isinstance(item.get("health"), dict)
+                and item["health"].get("status") in ("Degraded", "Missing")):
+            continue
+        key = (_text(item.get("kind")), _text(item.get("name")))
+        if key not in seen:
+            seen.add(key)
+            unhealthy.append(item)
+    degraded_resources = any(item["health"].get("status") == "Degraded" for item in unhealthy)
+    if degraded_resources and health not in ("Degraded", "Missing"):
+        evidence.append({
+            "kind": "argocd_health_summary", "status": "observed", "observed_at": observed.isoformat() if observed else None,
+            "detail": f"Argo CD reports application health {health or 'unknown'}, but {len(unhealthy)} resource(s) are unhealthy",
+            "links": links[:1],
+        })
+
     for item in unhealthy[:5]:
         message = _text(item["health"].get("message"))
         evidence.append({
@@ -199,7 +214,7 @@ def build_incident(
     images = status.get("summary", {}).get("images") if isinstance(status.get("summary"), dict) else None
     if isinstance(images, list) and images:
         tag_only = [value for value in images if isinstance(value, str) and "@sha256:" not in value]
-        if tag_only and health in ("Degraded", "Missing"):
+        if tag_only and (health in ("Degraded", "Missing") or degraded_resources):
             possible_cause("image_referenced_by_tag", "An image is referenced by a mutable tag, not a digest",
                            f"{len(tag_only)} of {len(images)} image reference(s) carry no digest")
             action("inspect_image_reference", "Inspect the workload's image reference and the pull credentials")
@@ -245,13 +260,13 @@ def build_incident(
     else:
         unknowns.append("No approved configuration revision was supplied to compare with Argo CD")
 
-    if health == "Progressing" and evidence_status == "observed":
+    if health == "Progressing" and not degraded_resources and evidence_status == "observed":
         action("wait_and_recheck", "Wait and observe again; the application is still progressing")
-    if rollback_available and (confirmed or health in ("Degraded", "Missing")):
+    if rollback_available and (confirmed or health in ("Degraded", "Missing") or degraded_resources):
         action("review_draft_rollback", "Review a draft rollback to the last approved bundle (it is never applied automatically)")
 
     return {
-        "application": name, "state": _state(sync, health), "observed_at": observed.isoformat() if observed else None,
+        "application": name, "state": "degraded" if degraded_resources else _state(sync, health), "observed_at": observed.isoformat() if observed else None,
         "sync_status": sync, "health_status": health, "revision": revision, "target_revision": target,
         "evidence": evidence, "possible_causes": possible, "confirmed_causes": confirmed,
         "recommended_actions": actions, "unknowns": unknowns, "limitations": list(LIMITATIONS),

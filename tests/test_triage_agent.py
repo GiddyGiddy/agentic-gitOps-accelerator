@@ -44,6 +44,7 @@ def incident(app, **kwargs):
     kwargs.setdefault("argocd_url", ARGO)
     kwargs.setdefault("now", NOW)
     kwargs.setdefault("expected_revision", REVISION)
+    kwargs.setdefault("tree", {"nodes": []})
     return build_incident("helix-staging", app, **kwargs)
 
 
@@ -123,9 +124,8 @@ def test_stale_and_untimed_observations_are_flagged_instead_of_trusted():
     untimed = application()
     del untimed["status"]["reconciledAt"]
     assert any("last reconciled" in item for item in incident(untimed)["unknowns"])
-    no_resources = application()
-    del no_resources["status"]["resources"]
-    assert any("per-resource health is unknown" in item for item in incident(no_resources)["unknowns"])
+    no_tree = incident(application(), tree=None)
+    assert any("resource tree was not collected" in item for item in no_tree["unknowns"])
 
 
 def test_argo_reported_errors_missing_resources_and_failed_syncs_are_possible_causes():
@@ -176,7 +176,7 @@ def triage_env(tmp_path, monkeypatch):
     engine, factory = create_database(url)
     settings = Settings(database_url=url, triage_enabled=True, query_applications="helix-staging",
                         argocd_url=ARGO, argocd_token="reader-token")
-    served = {"application": None, "error": None, "calls": []}
+    served = {"application": None, "error": None, "calls": [], "tree": {"nodes": []}, "tree_error": False}
 
     class FakeArgo:
         def __init__(self, *args):
@@ -188,6 +188,11 @@ def triage_env(tmp_path, monkeypatch):
                 response = httpx.Response(served["error"], request=httpx.Request("GET", ARGO))
                 raise httpx.HTTPStatusError("failed", request=response.request, response=response)
             return served["application"]
+
+        def resource_tree(self, name):
+            if served["tree_error"]:
+                raise httpx.ConnectError("tree unavailable")
+            return served["tree"]
 
         def close(self):
             pass
@@ -307,6 +312,9 @@ def serve(monkeypatch, app=None, status=None):
                 raise httpx.HTTPStatusError("failed", request=response.request, response=response)
             return app
 
+        def resource_tree(self, name):
+            return {"nodes": []}
+
         def close(self):
             pass
 
@@ -391,3 +399,42 @@ def test_poll_interval_must_be_off_or_at_least_thirty_seconds():
     assert Settings(triage_poll_seconds=30).triage_poll_seconds == 30
     with pytest.raises(ValidationError):
         Settings(triage_poll_seconds=5)
+
+
+# Found on the live system: while a rollout was progressing, the new pod sat in ImagePullBackOff, but the
+# application object listed only the Deployment (Progressing). The failing pod is visible only in the tree.
+LIVE_POD = {"kind": "Pod", "name": "canary-7f", "health": {"status": "Degraded", "message":
+            'Back-off pulling image "registry.example/app@sha256:' + "0" * 64 + '": ErrImagePull: NotFound'}}
+
+
+def test_a_failing_pod_in_the_resource_tree_is_not_hidden_by_a_progressing_application():
+    app = application(health="Progressing", resources=[{"kind": "Deployment", "name": "canary", "health": {"status": "Progressing"}}])
+    result = incident(app, tree={"nodes": [LIVE_POD, {"kind": "Pod", "name": "old", "health": {"status": "Healthy"}}]},
+                      rollback_available=True)
+    assert result["health_status"] == "Progressing" and result["state"] == "degraded"
+    assert "image_pull_failure" in codes(result["possible_causes"]) and result["confirmed_causes"] == []
+    assert "wait_and_recheck" not in codes(result["recommended_actions"])
+    assert {"inspect_image_reference", "review_draft_rollback"} <= codes(result["recommended_actions"])
+    kinds = [item["kind"] for item in result["evidence"]]
+    assert "argocd_health_summary" in kinds and any("canary-7f" in item["detail"] for item in result["evidence"])
+    # a degraded resource listed in both the application and the tree is reported once
+    twice = incident(application(health="Progressing", resources=[LIVE_POD]), tree={"nodes": [LIVE_POD]})
+    assert sum(1 for item in twice["evidence"] if item["kind"] == "argocd_resource") == 1
+
+
+def test_a_progressing_rollout_without_unhealthy_resources_still_just_waits():
+    result = incident(application(health="Progressing"), tree={"nodes": [{"kind": "Pod", "name": "p", "health": {"status": "Progressing"}}]})
+    assert result["state"] == "progressing" and codes(result["recommended_actions"]) == {"wait_and_recheck"}
+
+
+def test_worker_reads_the_tree_and_a_failed_tree_read_is_an_unknown_not_a_crash(triage_env):
+    settings, factory, served = triage_env
+    app = application(health="Progressing")
+    app["status"]["reconciledAt"] = datetime.now(timezone.utc).isoformat()
+    served["application"], served["tree"] = app, {"nodes": [LIVE_POD]}
+    result, _ = run_event(settings, factory)
+    assert result["incident"]["state"] == "degraded"
+    served["tree_error"] = True
+    result, _ = run_event(settings, factory)
+    assert result["incident"]["state"] == "progressing"
+    assert any("resource tree was not collected" in item for item in result["incident"]["unknowns"])

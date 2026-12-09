@@ -33,30 +33,38 @@ def approved_revision(session: Session, application: str) -> str | None:
     return None
 
 
-def observe_application(settings: Settings, application: str) -> tuple[dict | None, str | None]:
-    """Read one application from Argo CD with the read-only credential; never raises for HTTP failures."""
+def observe_application(settings: Settings, application: str) -> tuple[dict | None, dict | None, str | None]:
+    """Read one application and its resource tree with the read-only credential.
+
+    HTTP failures never raise: a failed application read is returned as an error code, and a missing
+    tree (MCP mode has no tree tool, or the read failed) is None so the incident reports it as unknown.
+    """
     try:
         if settings.mcp_mode == "mcp":
-            return ReadOnlyMCPClient(settings).application(application), None
+            return ReadOnlyMCPClient(settings).application(application), None, None
         argocd = ArgoCDClient(settings.argocd_url, settings.argocd_token, settings.argocd_ca_cert_file)
         try:
-            return argocd.application(application), None
+            observed = argocd.application(application)
+            try:
+                tree = argocd.resource_tree(application)
+            except (httpx.HTTPError, ValueError):
+                tree = None
+            return observed, tree, None
         finally:
             argocd.close()
     except httpx.HTTPStatusError as exc:
-        return None, {404: "not_found", 401: "forbidden", 403: "forbidden"}.get(exc.response.status_code, "unreachable")
+        return None, None, {404: "not_found", 401: "forbidden", 403: "forbidden"}.get(exc.response.status_code, "unreachable")
     except httpx.HTTPError:
-        return None, "unreachable"
+        return None, None, "unreachable"
 
 
 def incident_for(session: Session | None, settings: Settings, application: str) -> Incident:
-    observed, error = observe_application(settings, application)
+    observed, tree, error = observe_application(settings, application)
     revision = approved_revision(session, application) if session is not None else None
     return build_incident(
-        application, observed, argocd_url=settings.argocd_url, fetch_error=error,
+        application, observed, argocd_url=settings.argocd_url, fetch_error=error, tree=tree,
         expected_revision=revision, rollback_available=revision is not None,
     )
-
 
 def triage_application(session: Session, settings: Settings, application: str) -> dict:
     """Observe one allowlisted application and describe its health as an incident."""
