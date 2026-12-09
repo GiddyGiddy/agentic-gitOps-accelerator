@@ -46,3 +46,6 @@ class QueryIntentOutput(BaseModel):
     intent: Literal[
         "deployed_version", "branch_comparison", "jira_fix", "release_origin", "full_traceability", "deployment_triage", "unsupported",
     ]
+    alternative: Literal[
+        "deployed_version", "branch_comparison", "jira_fix", "release_origin", "full_traceability", "deployment_triage",
+    ] | None = None

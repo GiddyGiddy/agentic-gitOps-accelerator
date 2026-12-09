@@ -8,10 +8,12 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 
 from app.agents.triage_agent import Incident
+from app.llm.models import QueryIntentOutput
 from app.llm.providers import create_provider, validate_url
+from app.risk import RiskAssessment
 from app.storage.models import (
     TraceBuild, TraceDeployment, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket,
 )
@@ -42,7 +44,9 @@ class QueryRequest(BaseModel):
     image_repository: str | None = Field(
         default=None, max_length=300, pattern=r"^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)+$",
     )
-    intent: Literal["full_traceability", "deployment_triage"] | None = None
+    intent: Literal[
+        "deployed_version", "branch_comparison", "jira_fix", "release_origin", "full_traceability", "deployment_triage",
+    ] | None = None
     through: TraceStage | None = None
 
 
@@ -184,16 +188,33 @@ class ArtifactTraceResult(TypedDict):
     overall: TraceOverall
     links: list[TraceLink]
     candidates: list[dict]
+    risk: NotRequired[RiskAssessment]
+
+
+class ClarificationOption(TypedDict):
+    intent: str
+    label: str
+
+
+class ClarificationResult(TypedDict):
+    reason: str
+    options: list[ClarificationOption]
 
 
 class QueryResponse(BaseModel):
     intent: Literal[
         "deployed_version", "branch_comparison", "jira_fix", "release_origin", "full_traceability", "deployment_triage",
+        "clarification",
     ]
     observed_at: datetime
-    result: DeployedVersionResult | BranchComparisonResult | JiraResult | OriginResult | ArtifactTraceResult | Incident
+    result: (
+        DeployedVersionResult | BranchComparisonResult | JiraResult | OriginResult | ArtifactTraceResult | Incident
+        | ClarificationResult
+    )
     evidence: list[str]
     limitations: list[str]
+    advisory: dict | None = None
+    interpretation: str | None = None
 
 
 class DeployedVersionResponse(QueryResponse):
@@ -245,20 +266,64 @@ def _ref_valid(ref: str) -> bool:
     )
 
 
-def _model_intent(settings: Settings, question: str) -> str:
+INTENT_LABELS = {
+    "deployed_version": "Which chart version is deployed?",
+    "deployment_triage": "Why is the application unhealthy?",
+    "full_traceability": "Trace the change through its lifecycle",
+    "branch_comparison": "Compare two branches or tags",
+    "jira_fix": "Which chart contains a Jira fix?",
+    "release_origin": "Was it a planned release or hotfix?",
+}
+# An intent is offered only when the question holds an identifier it can act on; others need no slot.
+INTENT_SLOTS = {
+    "deployed_version": {"APPLICATION"},
+    "deployment_triage": {"APPLICATION"},
+    "full_traceability": {"APPLICATION", "MERGE_REQUEST", "COMMIT_SHA", "DIGEST", "JIRA"},
+}
+
+
+def _feasible(intent: str, slots: tuple[str, ...]) -> bool:
+    needs = INTENT_SLOTS.get(intent)
+    return not needs or bool(needs & set(slots))
+
+
+def _slots(settings: Settings, question: str) -> tuple[str, ...]:
+    from app.agents.trace_query import detect_slots
+    return detect_slots(settings, question, _allowlist(settings.query_applications))
+
+
+def _model_choice(settings: Settings, question: str) -> tuple[QueryIntentOutput, tuple[str, ...]]:
     keywords = _keywords(question)
+    slots = _slots(settings, question)
     if (
-        not keywords or re.search(r"\b(?:don't|do not|never)\b", question, re.IGNORECASE)
+        re.search(r"\b(?:don't|do not|never)\b", question, re.IGNORECASE)
         or set(keywords) & {"not", "no", "dont", "rollback", "delete", "promote", "update", "create"}
     ):
         raise QueryError(422, "Question is unsupported or ambiguous")
+    if not keywords:
+        if not slots:
+            raise QueryError(422, "Question is unsupported or ambiguous")
+        return QueryIntentOutput(intent="unsupported"), slots
     if settings.llm_provider != "azure_openai":
         raise QueryError(503, "Query routing requires an Azure OpenAI provider")
     provider = create_provider(settings)
     try:
-        return provider.classify_query(keywords).intent
+        return provider.classify_query(keywords, slots) if slots else provider.classify_query(keywords), slots
     finally:
         provider.close()
+
+
+def _model_intent(settings: Settings, question: str) -> str:
+    return _model_choice(settings, question)[0].intent
+
+
+def _clarify(intents: list[str], reason: str) -> QueryResponse:
+    options = [{"intent": intent, "label": INTENT_LABELS[intent]} for intent in intents]
+    return QueryResponse(
+        intent="clarification", observed_at=datetime.now(timezone.utc),
+        result={"reason": reason, "options": options}, evidence=[],
+        limitations=["Nothing was looked up. Choose an option and the same question is answered with that reading."],
+    )
 
 
 def _application(request: QueryRequest, allowed: set[str]) -> str:
@@ -749,6 +814,23 @@ def _structured_triage(settings: Settings, request: QueryRequest, applications: 
 
 def execute_query(settings: Settings, request: QueryRequest,
                   factory: sessionmaker[Session] | None = None) -> QueryResponse:
+    response = _execute_query(settings, request, factory)
+    if response.intent != "clarification":
+        if request.intent:
+            basis = "your selection"
+        elif any(getattr(request, name) is not None for name in TRACE_ANCHORS):
+            basis = "the identifiers supplied"
+        else:
+            basis = "the question's keywords"
+        response.interpretation = f"Understood as: {INTENT_LABELS[response.intent]} (from {basis})"
+    if settings.advisory_mode != "off":
+        from app.llm.advisory import commentary_for
+        response.advisory = commentary_for(settings, response, factory)
+    return response
+
+
+def _execute_query(settings: Settings, request: QueryRequest,
+                   factory: sessionmaker[Session] | None = None) -> QueryResponse:
     applications = _allowlist(settings.query_applications)
     projects = _allowlist(settings.query_projects)
     other_secrets = {
@@ -773,9 +855,24 @@ def execute_query(settings: Settings, request: QueryRequest,
             raise QueryError(503, "Traceability database is unavailable")
         if request.from_ref or request.to_ref or request.chart_version:
             raise QueryError(422, "Unexpected fields for traceability query")
-        from app.agents.trace_query import trace_query
+        from app.agents.trace_query import fill_selectors, trace_query
+        if not any(getattr(request, name) is not None for name in (*TRACE_ANCHORS, "application")):
+            request = fill_selectors(settings, request, applications)
         return trace_query(settings, request, projects, applications, factory)
-    intent = _model_intent(settings, request.question)
+    intent = request.intent
+    if intent is None:
+        choice, slots = _model_choice(settings, request.question)
+        intent = choice.intent
+        if intent == "unsupported" and not _keywords(request.question):
+            options = [name for name in INTENT_LABELS if _feasible(name, slots) and name in INTENT_SLOTS]
+            return _clarify(options, "The question names something but not what to find out about it")
+        if choice.alternative and intent != "unsupported" and choice.alternative != intent:
+            options = [name for name in (intent, choice.alternative) if _feasible(name, slots)]
+            if len(options) == 2:
+                return _clarify(options, "The question could mean either of these")
+            if not options:
+                raise QueryError(422, "Question is unsupported or ambiguous")
+            intent = options[0]
     if intent != "full_traceability" and (request.image_repository or request.through):
         raise QueryError(422, "image_repository and through apply to traceability queries only")
     if intent == "full_traceability":

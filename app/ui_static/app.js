@@ -187,8 +187,9 @@ function renderTrace(card, answer) {
   const anchorValue = result.anchor.field === "application" ? result.anchor.value : String(result.anchor.value);
   card.append(element("p", `full traceability · ${result.anchor.field.replaceAll("_", " ")} ${anchorValue} · Observed ${answer.observed_at}`));
   card.append(renderOverall(result));
-  if (result.outcome === "not_found") {
-    card.append(element("p", "Nothing indexed matches these selectors. That does not prove the change does not exist; it may not be indexed or you may lack access.", "trace-note"));
+  const traceRisk = renderRisk(result.risk);
+  if (traceRisk) card.append(traceRisk);
+  if (result.outcome === "not_found") {    card.append(element("p", "Nothing indexed matches these selectors. That does not prove the change does not exist; it may not be indexed or you may lack access.", "trace-note"));
   }
   if (result.outcome === "ambiguous") card.append(renderCandidates(result));
   if (result.links.length) card.append(renderChain(result));
@@ -251,6 +252,8 @@ function renderTriage(card, answer) {
   const state = Object.hasOwn(TRIAGE_STATES, incident.state) ? incident.state : "unknown";
   head.append(element("strong", "State"), element("span", TRIAGE_STATES[state], `triage-state triage-state-${state}`));
   card.append(head);
+  const incidentRisk = renderRisk(incident.risk);
+  if (incidentRisk) card.append(incidentRisk);
   card.append(element("p", `sync ${incident.sync_status || "unknown"} · health ${incident.health_status || "unknown"} · revision ${incident.revision || "unknown"}`, "trace-time"));
   card.append(triageSection("Evidence", incident.evidence, "No evidence was collected.", (line, item) => {
     line.append(element("span", item.status, `triage-chip triage-chip-${item.status}`), element("span", ` ${item.kind.replaceAll("_", " ")}: ${item.detail}`));
@@ -270,7 +273,58 @@ function renderTriage(card, answer) {
   }));
 }
 
-function renderAnswer(card, answer) {
+function renderRisk(risk) {
+  if (!risk) return null;
+  const level = ["low", "medium", "high", "unknown"].includes(risk.level) ? risk.level : "unknown";
+  const box = element("div", null, "risk-box");
+  const head = element("div", null, "trace-overall-title");
+  head.append(element("strong", "Rollout risk"), element("span", level, `risk-badge risk-${level}`));
+  box.append(head);
+  const lines = [...risk.factors.map((item) => `${item.summary} (+${item.points})`), ...risk.unknown_inputs];
+  if (lines.length) {
+    const list = element("ul", null, "triage-list");
+    lines.forEach((line) => list.append(element("li", line)));
+    box.append(list);
+  }
+  box.append(element("p", `${risk.note} Rubric v${risk.rubric_version}, score ${risk.score}.`, "trace-time"));
+  return box;
+}
+
+function renderAdvisory(advisory) {
+  if (!advisory) return null;
+  const box = element("div", null, "advisory-box");
+  box.append(element("strong", "Model commentary"), element("p", advisory.label, "trace-time"));
+  box.append(element("p", advisory.summary));
+  const list = element("ul", null, "triage-list");
+  advisory.recommendations.forEach((line) => list.append(element("li", line)));
+  box.append(list, element("p", `Based on: ${advisory.cites.join(", ")}`, "trace-time"));
+  return box;
+}
+
+function renderClarification(card, answer, request) {
+  card.append(element("strong", "Which did you mean?"));
+  card.append(element("p", `${answer.result.reason}. Nothing was looked up and nothing was guessed.`));
+  const box = element("div", null, "trace-candidates");
+  for (const option of answer.result.options) {
+    const button = element("button", option.label, "candidate");
+    button.type = "button";
+    button.addEventListener("click", () => {
+      addMessage("user", option.label);
+      askQuery({ ...request, intent: option.intent });
+    });
+    box.append(button);
+  }
+  card.append(box);
+}
+
+function renderAnswer(card, answer, request) {
+  if (answer.interpretation) card.append(element("p", answer.interpretation, "interpretation"));
+  if (answer.intent === "clarification") {
+    renderClarification(card, answer, request);
+    renderLists(card, answer);
+    card.scrollIntoView({ block: "nearest" });
+    return;
+  }
   if (answer.intent === "full_traceability") {
     renderTrace(card, answer);
   } else if (answer.intent === "deployment_triage") {
@@ -283,8 +337,18 @@ function renderAnswer(card, answer) {
     result.textContent = JSON.stringify(answer.result, null, 2);
     card.append(result);
   }
+  const commentary = renderAdvisory(answer.advisory);
+  if (commentary) card.append(commentary);
   renderLists(card, answer);
   card.scrollIntoView({ block: "nearest" });
+}
+
+async function askQuery(payload) {
+  try {
+    renderAnswer(addMessage("assistant"), await api("/query", { method: "POST", body: payload }), payload);
+  } catch (error) {
+    addMessage("assistant", error.message);
+  }
 }
 
 function setBundle(bundle) {
@@ -356,7 +420,7 @@ $("#query-form").addEventListener("submit", (event) => {
     submit.disabled = true;
     try {
       const answer = await api("/query", { method: "POST", body: payload });
-      renderAnswer(addMessage("assistant"), answer);
+      renderAnswer(addMessage("assistant"), answer, payload);
     } catch (error) {
       addMessage("assistant", error.message);
     } finally {

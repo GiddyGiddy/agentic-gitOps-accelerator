@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.agents.query_agent import (
     TRACE_ANCHORS, TRACE_STAGES, QueryError, QueryRequest, QueryResponse, _allowlist, _build_link, _project,
 )
+from app.risk import assess_trace_risk
 from app.storage.models import (
     BundleApproval, ReleaseBundle, TraceBuild, TraceDeployment, TraceImage, TraceMergeRequest, TraceMrTicket,
 )
@@ -140,6 +141,24 @@ def _anchor(request: QueryRequest) -> str:
                  "(tags are mutable, the digest is the image identity)",
         )
     return anchor
+
+
+def detect_slots(settings: Settings, text: str, applications: set[str]) -> tuple[str, ...]:
+    """Kinds of identifiers a question contains, as fixed labels; the values never leave the process."""
+    found: set[str] = set()
+    without_digests = _DIGEST.sub(" ", text)
+    if _DIGEST.search(text):
+        found.add("DIGEST")
+    if _FULL_SHA.search(without_digests):
+        found.add("COMMIT_SHA")
+    if _MERGE_REQUEST.search(text):
+        found.add("MERGE_REQUEST")
+    prefixes = _jira_prefixes(settings)
+    if prefixes and jira_references(text, prefixes):
+        found.add("JIRA")
+    if any(re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w./-])", text) for name in applications):
+        found.add("APPLICATION")
+    return tuple(sorted(found))
 
 
 def fill_selectors(settings: Settings, request: QueryRequest, applications: set[str]) -> QueryRequest:
@@ -528,6 +547,7 @@ def trace_query(settings: Settings, request: QueryRequest, projects: set[str], a
             result.update(links=links, overall=_overall(links, anchor, through))
             if environments:
                 result.update(outcome="ambiguous", candidates=environments)
+    result["risk"] = assess_trace_risk(result["links"])
     return QueryResponse(
         intent="full_traceability", observed_at=datetime.now(timezone.utc), result=result,
         evidence=sorted(evidence_urls),

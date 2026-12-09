@@ -164,3 +164,12 @@ nav{display:flex;overflow:auto}
 .triage-chip-observed{background:#e5f6ec;color:#17703f}
 .triage-chip-stale{background:#fff3da;color:#8a5700}
 .triage-chip-missing{background:#fde8e8;color:#a02424}
+.risk-box,.advisory-box{border:1px solid #d9e0e8;border-radius:9px;padding:10px 14px;margin:10px 0;overflow-wrap:anywhere}
+.advisory-box{background:#f6f4fb;border-color:#d6cdea}
+.risk-badge{display:inline-block;padding:3px 9px;border-radius:12px;font-size:10px;font-weight:700;text-transform:uppercase}
+.risk-low{background:#e5f6ec;color:#17703f}
+.risk-medium{background:#fff3da;color:#8a5700}
+.risk-high{background:#fde8e8;color:#a02424}
+.risk-unknown{background:#eef1f5;color:#54687d}
+.interpretation{font-size:11px;color:#54687d;margin:0 0 6px}
+.triage-list,.triage-section{overflow-wrap:anywhere;word-break:break-word}
