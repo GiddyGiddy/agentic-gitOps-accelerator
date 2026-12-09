@@ -44,6 +44,7 @@ include = ["app*", "config*"]
 
 [tool.setuptools.package-data]
 app = ["ui_static/*"]
+config = ["*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

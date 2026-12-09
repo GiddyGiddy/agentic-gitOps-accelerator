@@ -191,6 +191,29 @@ def test_evaluation_measures_accuracy_clarification_and_unsupported_rates(monkey
 # ---- calibration evidence ----
 
 
+def test_evaluation_retries_a_transient_provider_failure_once_and_names_persistent_ones(monkeypatch):
+    monkeypatch.setattr(query_metrics.time, "sleep", lambda _: None)
+    calls = {"n": 0}
+
+    class Provider:
+        def classify_query(self, keywords, slots=()):
+            calls["n"] += 1
+            if keywords == ["changed", "what"] or calls["n"] > 1:
+                raise RuntimeError("rate limited")
+            return QueryIntentOutput(intent="deployed_version")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("app.agents.query_agent.create_provider", lambda _: Provider())
+    cases = [{"question": "Which chart version is deployed in {APP}?", "expect": "deployed_version"},
+             {"question": "What changed?", "expect": "branch_comparison"}]
+    report = query_metrics.evaluate_questions(settings(), cases)
+    assert report["errors"] == 1 and report["intent_accuracy"] == 0.5
+    assert report["misses"] == [{"question": "What changed?", "expected": "branch_comparison", "got": "error:RuntimeError"}]
+    assert calls["n"] == 3  # one answer, then the failing question twice
+
+
 def test_calibration_reports_profiles_but_refuses_to_call_a_few_deployments_enough(factory):
     with factory.begin() as session:
         for event_id, health in enumerate(("Healthy", "Degraded", "Healthy", None), start=1):

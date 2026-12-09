@@ -8,6 +8,7 @@ runs a curated question set through the real classifier to measure intent accura
 """
 
 import logging
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -105,7 +106,6 @@ def _render(settings: Settings, text: str) -> str | None:
 
 def evaluate_questions(settings: Settings, cases: list[dict]) -> dict:
     """Run each curated question through the real routing step (no handlers, nothing is looked up)."""
-    from app.agents.query_agent import QueryError, QueryRequest, _resolve_intent
     results: Counter = Counter()
     misses: list[dict] = []
     skipped = 0
@@ -114,22 +114,33 @@ def evaluate_questions(settings: Settings, cases: list[dict]) -> dict:
         if question is None:
             skipped += 1
             continue
-        try:
-            intent, clarification = _resolve_intent(settings, QueryRequest(question=question))
-            got = "clarification" if clarification is not None else intent
-        except QueryError as exc:
-            got = "unsupported" if exc.message == UNSUPPORTED_MESSAGE else "error"
-        except Exception:
-            got = "error"
+        got = _route(settings, question)
         results[got] += 1
         results["correct"] += got == case["expect"]
         if got != case["expect"]:
             misses.append({"question": case["question"], "expected": case["expect"], "got": got})
+    errors = sum(count for name, count in results.items() if name.startswith("error:"))
     total = sum(results[name] for name in set(results) - {"correct"})
     return {
-        "evaluated": total, "skipped_for_missing_configuration": skipped,
+        "evaluated": total, "skipped_for_missing_configuration": skipped, "errors": errors,
         "intent_accuracy": round(results["correct"] / total, 3) if total else None,
         "clarification_rate": round(results["clarification"] / total, 3) if total else None,
         "unsupported_rate": round(results["unsupported"] / total, 3) if total else None,
         "misses": misses,
     }
+
+
+def _route(settings: Settings, question: str) -> str:
+    """The routing outcome for one question; a transient provider failure is retried once and named."""
+    from app.agents.query_agent import QueryError, QueryRequest, _resolve_intent
+    for attempt in range(2):
+        try:
+            intent, clarification = _resolve_intent(settings, QueryRequest(question=question))
+            return "clarification" if clarification is not None else intent
+        except QueryError as exc:
+            return "unsupported" if exc.message == UNSUPPORTED_MESSAGE else f"error:{exc.status_code}"
+        except Exception as exc:
+            if attempt:
+                return f"error:{type(exc).__name__}"
+            time.sleep(3)
+    return "error:unreachable"
