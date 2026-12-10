@@ -583,7 +583,9 @@ def _deployed_version(settings: Settings, application: str, projects: set[str],
         elif history_source.get("path"):
             version, chart_link = _version_from_git(history_source, revision, settings, projects)
         reason = "" if version else "Chart version could not be resolved from the authorized GitLab source"
-    evidence = [f"{settings.argocd_url.rstrip('/')}/applications/{quote(application, safe='')}"]
+    evidence = (
+        [f"{settings.argocd_link_base}/applications/{quote(application, safe='')}"] if settings.argocd_link_base else []
+    )
     if chart_link:
         evidence.append(chart_link)
     return DeployedVersionResponse(

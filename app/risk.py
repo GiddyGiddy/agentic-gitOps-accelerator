@@ -9,9 +9,12 @@ Every assessment says so (`calibration: "judgment"`). `app/risk_calibration.py` 
 deployments the index records (`trace_deployments`), how often deployments with a given evidence
 profile ended unhealthy, and says when there is too little data; it never changes the weights itself.
 
-Version 2 adds the environment class, the recent deployment history of the application and the age
-of the deployment observation. Change size is deliberately absent: the index does not record it, and
-it is reported as an unknown input rather than guessed.
+Version 2 added the environment class, the recent deployment history of the application and the age
+of the deployment observation. Version 3 adds the size and file areas of the change (profiled from the
+merge request diff when it is indexed) and how often the application was seen degraded recently (from
+the audited triage incidents). A change whose size was never profiled, or whose diff GitLab reported as
+incomplete, is listed as an unknown input rather than guessed, and an application with no triage
+records has unknown incident history, not a clean one.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -19,14 +22,22 @@ from typing import Literal
 
 from typing_extensions import TypedDict
 
-RUBRIC_VERSION = 2
+from app.agents.diff_profile import RUNTIME_AREAS
+
+RUBRIC_VERSION = 3
 Level = Literal["low", "medium", "high", "unknown"]
 HIGH_SCORE, MEDIUM_SCORE = 6, 2
 INCIDENT_HIGH_SCORE, INCIDENT_MEDIUM_SCORE = 4, 2
 HISTORY_WINDOW = 3
+INCIDENT_WINDOW = timedelta(days=7)
 FRESH_AGE, RECENT_AGE = timedelta(hours=1), timedelta(hours=24)
 PRODUCTION_POINTS, OLD_EVIDENCE_POINTS = 1, 1
 HISTORY_POINTS = {1: 2, 2: 4}  # unhealthy deployments among the last HISTORY_WINDOW; two or more caps at 4
+SIZE_POINTS = {"small": 0, "medium": 1, "large": 2}
+RUNTIME_AREA_POINTS = 1  # the change touches deployment manifests, values, chart or CI
+INCIDENT_POINTS = {"some": 2, "repeated": 3}
+METRIC_POINTS = {"elevated": 1, "high": 3}
+METRIC_LABELS = {"error_rate": "error rate", "latency": "p95 latency", "restarts": "container restarts"}
 
 # points for a required link by status; verified is always 0
 LINK_POINTS: dict[str, dict[str, int]] = {
@@ -58,6 +69,10 @@ class RiskInputs(TypedDict):
     environment: Literal["production", "other", "unclassified"]
     age: Literal["fresh", "recent", "old"] | None
     history: Literal["clean", "unhealthy", "thin"] | None
+    change_size: Literal["small", "medium", "large"] | None
+    change_areas: list[str]
+    incidents: Literal["none", "some", "repeated"] | None
+    metrics: dict[str, str] | None
 
 
 class RiskAssessment(TypedDict):
@@ -76,7 +91,7 @@ NOTE = (
     "Advisory only: a deterministic rubric over recorded evidence, not a verdict or a gate. "
     "Weights are judgment, not calibrated against past outcomes."
 )
-SIZE_UNKNOWN = "Change size is not indexed, so it is not weighed"
+SIZE_UNKNOWN = "Change size was not profiled for this merge request, so it is not weighed"
 
 
 def production_applications(settings) -> frozenset[str]:
@@ -109,6 +124,13 @@ def history_bucket(health: list[str | None] | None) -> str | None:
     return "thin" if len(recent) < HISTORY_WINDOW else "clean"
 
 
+def incident_bucket(degraded_recently: int | None) -> str | None:
+    """None means no triage records exist for the application, which is unknown, not 'none'."""
+    if degraded_recently is None:
+        return None
+    return "none" if degraded_recently == 0 else "some" if degraded_recently == 1 else "repeated"
+
+
 def _assessment(basis: str, level: Level, score: int, factors: list[RiskFactor], unknown: list[str],
                 inputs: RiskInputs) -> RiskAssessment:
     return {
@@ -117,17 +139,25 @@ def _assessment(basis: str, level: Level, score: int, factors: list[RiskFactor],
     }
 
 
-
 def assess_trace_risk(
     links: list[dict], *, environment: str = "unclassified", age: str | None = None,
-    history: list[str | None] | None = None,
+    history: list[str | None] | None = None, change: dict | None = None,
+    degraded_recently: int | None = None, metrics: dict | None = None,
 ) -> RiskAssessment:
-    """Risk of a change from the link statuses a question requires, plus environment, age and history."""
+    """Risk of a change from the link statuses a question requires, plus environment, age, history,
+    the size and areas of the change, recent incidents of the application and its canary metrics."""
     factors: list[RiskFactor] = []
     conflicting = False
     required = [link for link in links if link.get("required") and link.get("link") in LINK_POINTS]
     bucket = history_bucket(history)
-    inputs: RiskInputs = {"environment": environment, "age": age, "history": bucket}  # type: ignore[typeddict-item]
+    size = change.get("size") if isinstance(change, dict) and change.get("complete") else None
+    areas = list(change.get("areas") or []) if size else []
+    incidents = incident_bucket(degraded_recently)
+    observed_metrics = dict(metrics["buckets"]) if isinstance(metrics, dict) and metrics.get("status") == "observed" else None
+    inputs: RiskInputs = {  # type: ignore[typeddict-item]
+        "environment": environment, "age": age, "history": bucket,
+        "change_size": size, "change_areas": areas, "incidents": incidents, "metrics": observed_metrics,
+    }
     for link in required:
         status = link.get("status")
         points = LINK_POINTS[link["link"]].get(status, 0)
@@ -140,7 +170,21 @@ def assess_trace_risk(
             })
     if not required:
         return _assessment("trace", "unknown", 0, [], ["No resolved chain was available to assess"], inputs)
-    unknown = [SIZE_UNKNOWN]
+    unknown: list[str] = []
+    if size is None:
+        unknown.append(
+            "GitLab reported an incomplete diff, so the change size is unknown"
+            if isinstance(change, dict) and not change.get("complete") else SIZE_UNKNOWN)
+    else:
+        if SIZE_POINTS[size]:
+            factors.append({"code": f"change_{size}", "summary": f"The change is {size} "
+                            f"({change.get('files', 0)} file(s), {change.get('lines_added', 0) + change.get('lines_removed', 0)} line(s))",
+                            "points": SIZE_POINTS[size]})
+        touched = [area for area in areas if area in RUNTIME_AREAS]
+        if touched:
+            factors.append({"code": "change_touches_runtime_config",
+                            "summary": f"The change touches {', '.join(touched).replace('_', ' ')}",
+                            "points": RUNTIME_AREA_POINTS})
     if environment == "production":
         factors.append({"code": "environment_production", "summary": "The target is a production environment",
                         "points": PRODUCTION_POINTS})
@@ -156,6 +200,25 @@ def assess_trace_risk(
         })
     elif bucket == "thin":
         unknown.append(f"Fewer than {HISTORY_WINDOW} deployments are recorded for this environment, so its history is thin")
+    if incidents in INCIDENT_POINTS:
+        factors.append({
+            "code": f"recent_incidents_{incidents}",
+            "summary": f"The environment was seen degraded {degraded_recently} time(s) in the last "
+                       f"{INCIDENT_WINDOW.days} days",
+            "points": INCIDENT_POINTS[incidents],
+        })
+    elif incidents is None:
+        unknown.append("No triage records exist for this environment, so its recent incident history is unknown")
+    if observed_metrics:
+        for name, value in observed_metrics.items():
+            if METRIC_POINTS.get(value):
+                factors.append({"code": f"metric_{name}_{value}",
+                                "summary": f"The canary's {METRIC_LABELS.get(name, name)} is {value}",
+                                "points": METRIC_POINTS[value]})
+    elif isinstance(metrics, dict):
+        unknown.append(f"Canary metrics could not be read: {metrics.get('reason') or 'no samples'}")
+    else:
+        unknown.append("No canary metrics source is configured, so runtime behaviour is not weighed")
     score = sum(item["points"] for item in factors)
     level: Level = "high" if conflicting or score >= HIGH_SCORE else "medium" if score >= MEDIUM_SCORE else "low"
     return _assessment("trace", level, score, factors, unknown, inputs)
@@ -165,7 +228,10 @@ def assess_incident_risk(incident: dict, *, environment: str = "unclassified") -
     """Severity of a triage incident from its observed state and confirmed causes."""
     unknown = list(incident.get("unknowns") or [])
     evidence = incident.get("evidence") or []
-    inputs: RiskInputs = {"environment": environment, "age": None, "history": None}  # type: ignore[typeddict-item]
+    inputs: RiskInputs = {  # type: ignore[typeddict-item]
+        "environment": environment, "age": None, "history": None,
+        "change_size": None, "change_areas": [], "incidents": None, "metrics": None,
+    }
     if incident.get("state") == "unknown" and any(item.get("status") == "missing" for item in evidence):
         return _assessment("incident", "unknown", 0, [], unknown or ["No Argo CD observation was available"], inputs)
     factors: list[RiskFactor] = []

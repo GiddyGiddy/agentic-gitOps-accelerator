@@ -279,7 +279,7 @@ def query_settings():
     return Settings(
         query_enabled=True, query_secret="query-only", query_applications="viseca-prod",
         query_projects="team/chart", gitlab_url="https://gitlab.example", gitlab_token="gitlab-token",
-        argocd_url=ARGO, argocd_token="argo-token",
+        argocd_url=ARGO, argocd_public_url=ARGO, argocd_token="argo-token",
         llm_azure_endpoint="https://example.openai.azure.com", llm_model="deployment",
         llm_azure_auth="api_key", llm_azure_api_key="model-token",
     )
@@ -327,6 +327,17 @@ def fresh(**kwargs):
     app = application(**kwargs)
     app["status"]["reconciledAt"] = datetime.now(timezone.utc).isoformat()
     return app
+
+
+def test_without_a_public_argo_url_no_unreachable_link_is_offered(monkeypatch):
+    classify_as(monkeypatch, "deployment_triage")
+    serve(monkeypatch, fresh())
+    quiet = query_settings().model_copy(update={"argocd_public_url": ""})
+    response = execute_query(quiet, QueryRequest(question="Why is viseca-prod unhealthy?"))
+    assert all("argo" not in link for link in response.evidence)
+    assert any(link.startswith("https://github.com/") for link in response.evidence)
+    http_only = quiet.model_copy(update={"argocd_public_url": "http://argo.example"})
+    assert http_only.argocd_link_base == ""
 
 
 def test_natural_language_triage_explains_a_degraded_application_and_the_model_sees_only_keywords(monkeypatch):

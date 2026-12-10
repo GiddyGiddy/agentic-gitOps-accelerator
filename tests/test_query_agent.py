@@ -17,7 +17,7 @@ def configured():
     return Settings(
         query_enabled=True, query_secret="query-only", query_applications="viseca-prod",
         query_projects="team/chart", gitlab_url="https://gitlab.example", gitlab_token="gitlab-token",
-        argocd_url="https://argo.example", argocd_token="argo-token",
+        argocd_url="https://argo.example", argocd_public_url="https://argo.example", argocd_token="argo-token",
         llm_azure_endpoint="https://example.openai.azure.com", llm_model="deployment",
         llm_azure_auth="api_key", llm_azure_api_key="model-token",
     )
@@ -332,7 +332,7 @@ def test_authenticated_query_returns_evidence(monkeypatch):
     model(monkeypatch, "deployed_version")
     argo(monkeypatch, application({"repoURL": "https://charts.example", "chart": "example"}))
     for name in ("query_enabled", "query_secret", "query_applications", "query_projects",
-                 "gitlab_url", "gitlab_token", "argocd_url", "argocd_token"):
+                 "gitlab_url", "gitlab_token", "argocd_url", "argocd_public_url", "argocd_token"):
         monkeypatch.setattr(api_settings, name, getattr(configured(), name))
     client = TestClient(app, raise_server_exceptions=False)
     response = client.post("/queries", headers={"X-Query-Secret": "query-only"},

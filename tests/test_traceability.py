@@ -16,11 +16,11 @@ from app.storage.db import create_database
 from app.storage.inbox import enqueue
 from app.storage.migrate import migrate
 from app.storage.models import (
-    BundleApproval, InboxEvent, ReleaseBundle, TraceBuild, TraceDeployment, TraceFix, TraceImage,
+    AuditEvent, BundleApproval, InboxEvent, ReleaseBundle, TraceBuild, TraceDeployment, TraceFix, TraceImage,
     TraceMergeRequest, TraceMrTicket, TraceTag,
 )
 from app.supervisor.graph import build_graph
-from app.tools.gitlab_client import GitLabClient
+from app.tools.gitlab_client import GitLabClient, IncompleteDiffError
 from app.tools.harbor_client import HarborClient
 from app.traceability import index_build, index_image_publication, index_merge_request
 from app.worker import process_one
@@ -31,6 +31,11 @@ BUILD_SHA = "a" * 40
 FIX_SHA = "b" * 40
 DIGEST = "sha256:" + "c" * 64
 MR_HEAD_SHA = "e" * 40
+MR_CHANGES = [
+    {"old_path": "deployment/values-prod.yaml", "new_path": "deployment/values-prod.yaml",
+     "diff": "@@ -1,2 +1,2 @@\n-tag: 1\n+tag: 2\n unchanged\n"},
+    {"old_path": "app/service.py", "new_path": "app/service.py", "diff": "--- a\n+++ b\n+print(1)\n+print(2)\n"},
+]
 SQUASH_SHA = "f" * 40
 IMAGE_DIGEST = "sha256:" + "d" * 64
 BUNDLE_FP = "7" * 64
@@ -171,8 +176,13 @@ def upstream(monkeypatch):
             assert (project, iid) == (12, 412)
             return data["approvals"]
 
-        def release_tags(self, project):
-            return [tag for tag in data["tags"] if tag["name"].startswith("REL/")]
+        def changes(self, project, iid):
+            assert (project, iid) == (12, 412)
+            if data.get("changes") == "incomplete":
+                raise IncompleteDiffError("incomplete")
+            return data.get("changes", MR_CHANGES)
+
+        def release_tags(self, project):            return [tag for tag in data["tags"] if tag["name"].startswith("REL/")]
 
         def hotfix_tags(self, project):
             return [tag for tag in data["tags"] if tag["name"].startswith("HOT/")]
@@ -685,9 +695,12 @@ def test_risk_weighs_environment_and_the_applications_recent_deployment_history(
             ))
     production = settings.model_copy(update={"risk_production_applications": "viseca-prod"})
     risk = _trace(production, database, digest=IMAGE_DIGEST).result["risk"]
-    assert risk["inputs"] == {"environment": "production", "age": "fresh", "history": "unhealthy"}
-    assert {factor["code"] for factor in risk["factors"]} == {"environment_production", "recent_deployments_unhealthy"}
-    assert risk["level"] == "medium" and risk["rubric_version"] == 2
+    assert risk["inputs"] == {"environment": "production", "age": "fresh", "history": "unhealthy",
+                              "change_size": "small", "change_areas": ["application_code", "values"],
+                              "incidents": None, "metrics": None}
+    assert {factor["code"] for factor in risk["factors"]} == {
+        "environment_production", "recent_deployments_unhealthy", "change_touches_runtime_config"}
+    assert risk["level"] == "medium" and risk["rubric_version"] == 3
     # without the configuration the environment is unclassified, not assumed to be anything
     assert _trace(settings, database, digest=IMAGE_DIGEST).result["risk"]["inputs"]["environment"] == "unclassified"
 
@@ -1072,6 +1085,58 @@ def test_merged_mr_indexes_shas_tickets_and_approval_evidence(database, settings
             ("GVH1797", "title"), ("GVH1801", "description"),
             ("GVH1797", "source_branch"), ("GVH1797", f"commit:{MR_HEAD_SHA}"),
         }
+
+
+def test_indexing_profiles_the_diff_and_keeps_no_diff_text(database, settings, upstream):
+    with database.begin() as session:
+        record, _ = index_merge_request(session, settings, 7, 12, 412)
+        assert record.change_profile == {
+            "complete": True, "size": "small", "files": 2, "lines_added": 3, "lines_removed": 1,
+            "areas": ["application_code", "values"]}
+        assert "tag: 2" not in str(record.change_profile)
+
+
+def test_an_incomplete_or_unreadable_diff_never_blocks_indexing_and_is_filled_in_later(database, settings, upstream):
+    upstream["changes"] = "incomplete"
+    with database.begin() as session:
+        record, status = index_merge_request(session, settings, 7, 12, 412)
+        assert status == "indexed" and record.change_profile["complete"] is False
+        assert record.change_profile["size"] is None
+    # a re-index never overwrites a recorded profile, but an unrecorded one is completed
+    upstream["changes"] = MR_CHANGES
+    with database.begin() as session:
+        record, _ = index_merge_request(session, settings, 8, 12, 412)
+        assert record.change_profile["complete"] is False
+    with database.begin() as session:
+        session.scalars(select(TraceMergeRequest)).one().change_profile = None
+    with database.begin() as session:
+        record, _ = index_merge_request(session, settings, 9, 12, 412)
+        assert record.change_profile["size"] == "small"
+
+
+def test_a_failed_diff_read_leaves_the_profile_unknown_not_an_error(database, settings, upstream, monkeypatch):
+    def broken(self, project, iid):
+        raise httpx.ConnectError("gitlab changes failed")
+
+    monkeypatch.setattr("app.traceability.GitLabClient", type("G", (), {
+        "__init__": lambda self, *a: None, "project_id": lambda self, p: 12,
+        "merge_request": lambda self, p, i: upstream["mr"],
+        "merge_request_commits": lambda self, p, i: upstream["mr_commits"],
+        "merge_request_approvals": lambda self, p, i: upstream["approvals"],
+        "changes": broken, "close": lambda self: None}))
+    with database.begin() as session:
+        record, status = index_merge_request(session, settings, 7, 12, 412)
+        assert status == "indexed" and record.change_profile is None
+
+
+def test_a_traced_change_is_weighed_by_its_profile_and_the_applications_recent_incidents(database, settings, upstream):
+    _index_chain(database, settings)
+    with database.begin() as session:
+        session.add(AuditEvent(kind="triage", reference="viseca-prod",
+                               details={"incident": {"state": "degraded"}}))
+    risk = _trace(settings, database, digest=IMAGE_DIGEST).result["risk"]
+    assert risk["inputs"]["change_size"] == "small" and risk["inputs"]["incidents"] == "some"
+    assert {"change_touches_runtime_config", "recent_incidents_some"} <= {f["code"] for f in risk["factors"]}
 
 
 def test_unavailable_approval_evidence_is_unknown_never_assumed(database, settings, upstream):

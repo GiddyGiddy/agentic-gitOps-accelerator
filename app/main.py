@@ -14,6 +14,7 @@ from app.agents.query_agent import QueryError, QueryRequest, QueryResponse, exec
 from app.ingestion.argocd_events import normalize_argocd_event
 from app.ingestion.chatops_handler import ApprovalRequest
 from app.ingestion.gitlab_webhooks import normalize_gitlab_event
+from app.promotion_precheck import PrecheckView, precheck_bundle
 from app.release_bundles import (
     BundleApprovalRequest, BundleCreateRequest, BundleError, BundleView, DriftView,
     approve_bundle, compare_bundle, create_bundle, read_bundle, validate_bundle_settings,
@@ -131,6 +132,13 @@ def get_release_bundle(fingerprint: str, request: Request,
                        x_query_secret: str | None = Header(default=None)) -> BundleView:
     authenticate_bundle(x_query_secret, gateway=False)
     return bundle_call(lambda: read_bundle(request.app.state.sessions, settings, fingerprint))
+
+
+@app.get("/release-bundles/{fingerprint}/precheck", response_model=PrecheckView)
+def release_bundle_precheck(fingerprint: str, request: Request,
+                            x_query_secret: str | None = Header(default=None)) -> PrecheckView:
+    authenticate_bundle(x_query_secret, gateway=False)
+    return bundle_call(lambda: precheck_bundle(request.app.state.sessions, settings, fingerprint))
 
 
 @app.get("/release-bundles/{fingerprint}/drift/{application}", response_model=DriftView)

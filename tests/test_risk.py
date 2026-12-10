@@ -54,9 +54,41 @@ def test_production_and_unhealthy_history_and_old_evidence_each_add_a_named_fact
     risk = assess_trace_risk(verified(), environment="production", age="old", history=["Degraded", "Healthy", "Healthy"])
     assert {factor["code"]: factor["points"] for factor in risk["factors"]} == {
         "environment_production": 1, "evidence_old": 1, "recent_deployments_unhealthy": 2}
-    assert risk["level"] == "medium" and risk["inputs"] == {"environment": "production", "age": "old", "history": "unhealthy"}
+    assert risk["level"] == "medium" and risk["inputs"] == {
+        "environment": "production", "age": "old", "history": "unhealthy",
+        "change_size": None, "change_areas": [], "incidents": None, "metrics": None}
     two = assess_trace_risk(verified(), history=["Degraded", "Progressing", "Healthy"])
     assert two["factors"][0]["points"] == 4 and "2 of the last 3" in two["factors"][0]["summary"]
+
+
+def profile(size="small", areas=("docs",), files=1, added=3, removed=1):
+    return {"complete": True, "size": size, "files": files, "lines_added": added, "lines_removed": removed,
+            "areas": list(areas)}
+
+
+def test_change_size_and_runtime_areas_add_named_factors_and_docs_only_changes_add_none():
+    docs = assess_trace_risk(verified(), change=profile())
+    assert docs["factors"] == [] and docs["level"] == "low" and docs["inputs"]["change_size"] == "small"
+    big = assess_trace_risk(verified(), change=profile("large", ("deployment", "application_code"), 12, 400, 50))
+    assert {f["code"]: f["points"] for f in big["factors"]} == {"change_large": 2, "change_touches_runtime_config": 1}
+    assert "12 file(s), 450 line(s)" in big["factors"][0]["summary"]
+    assert assess_trace_risk(verified(), change=profile("medium", ("tests",)))["score"] == 1
+
+
+def test_an_unprofiled_or_incomplete_change_is_an_unknown_input_never_a_small_change():
+    for change, text in ((None, "not profiled"), ({"complete": False, "size": None, "areas": []}, "incomplete diff")):
+        risk = assess_trace_risk(verified(), change=change)
+        assert risk["inputs"]["change_size"] is None and any(text in line for line in risk["unknown_inputs"])
+        assert not any(f["code"].startswith("change_") for f in risk["factors"])
+
+
+def test_recent_incidents_are_weighed_and_no_triage_records_is_unknown_not_clean():
+    assert [f["code"] for f in assess_trace_risk(verified(), degraded_recently=1)["factors"]] == ["recent_incidents_some"]
+    repeated = assess_trace_risk(verified(), degraded_recently=3)
+    assert repeated["factors"][0]["points"] == 3 and "3 time(s)" in repeated["factors"][0]["summary"]
+    assert assess_trace_risk(verified(), degraded_recently=0)["inputs"]["incidents"] == "none"
+    unknown = assess_trace_risk(verified(), degraded_recently=None)
+    assert unknown["inputs"]["incidents"] is None and any("incident history is unknown" in l for l in unknown["unknown_inputs"])
 
 
 def test_clean_history_adds_nothing_and_thin_history_is_disclosed_not_penalised():

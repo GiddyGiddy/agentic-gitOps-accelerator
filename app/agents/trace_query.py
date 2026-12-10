@@ -31,7 +31,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.agents.query_agent import (
     TRACE_ANCHORS, TRACE_STAGES, QueryError, QueryRequest, QueryResponse, _allowlist, _build_link, _project,
 )
+from app.metrics import observe_metrics
 from app.risk import HISTORY_WINDOW, age_bucket, assess_trace_risk, environment_class, production_applications
+from app.risk_history import recent_degraded_count
 from app.storage.models import (
     BundleApproval, ReleaseBundle, TraceBuild, TraceDeployment, TraceImage, TraceMergeRequest, TraceMrTicket,
 )
@@ -502,11 +504,22 @@ def _chain(ctx: _Ctx, request: QueryRequest, anchor: str, root: dict) -> tuple[l
 
 
 def _risk_inputs(session: Session, settings: Settings, source: str, links: list[dict]) -> dict[str, Any]:
-    """Environment class, evidence age and recent outcomes for the deployment the chain reached, if any."""
+    """Change profile of the merge request and, for the deployment the chain reached, environment class,
+    evidence age, recent outcomes and recent incidents."""
+    inputs: dict[str, Any] = {}
+    merge_request = next((link for link in links if link["link"] == "merge_request" and link["status"] != "unknown"), None)
+    mr_iid = (merge_request or {}).get("evidence", {}).get("mr_iid")
+    if isinstance(mr_iid, int):
+        record = session.scalar(select(TraceMergeRequest).where(
+            TraceMergeRequest.source == source, TraceMergeRequest.mr_iid == mr_iid,
+            TraceMergeRequest.project_path == settings.gitlab_poll_project,
+        ))
+        if record is not None and record.change_profile:
+            inputs["change"] = record.change_profile
     deployment = next((link for link in links if link["link"] == "deployment" and link["status"] != "unknown"), None)
     application = (deployment or {}).get("evidence", {}).get("application")
     if not application:
-        return {}
+        return inputs
     observed = deployment.get("observed_at")
     history = list(session.scalars(
         select(TraceDeployment.health_status)
@@ -514,9 +527,12 @@ def _risk_inputs(session: Session, settings: Settings, source: str, links: list[
         .order_by(TraceDeployment.id.desc()).limit(HISTORY_WINDOW)
     ))
     return {
+        **inputs,
         "environment": environment_class(application, production_applications(settings)),
         "age": age_bucket(datetime.fromisoformat(observed)) if observed else None,
         "history": history,
+        "degraded_recently": recent_degraded_count(session, application),
+        "metrics": observe_metrics(settings, application),
     }
 
 

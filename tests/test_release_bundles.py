@@ -220,6 +220,62 @@ def test_unindexed_image_yields_no_reference_and_lost_evidence_blocks_approval(d
         assert session.scalars(select(BundleApproval)).all() == []
 
 
+def test_precheck_weighs_the_carried_change_and_never_approves_or_blocks(database, settings, upstream):
+    from app.promotion_precheck import precheck_bundle
+    index_image_evidence(database)
+    with database.begin() as session:
+        session.scalars(select(TraceMergeRequest)).one().change_profile = {
+            "complete": True, "size": "large", "files": 14, "lines_added": 500, "lines_removed": 20,
+            "areas": ["deployment", "application_code"]}
+    bundle = draft(database, settings)
+    check = precheck_bundle(database, settings.model_copy(update={"risk_production_applications": "viseca-prod"}),
+                            bundle.fingerprint)
+    assert (check.approval, len(check.items)) == ("pending", 1)
+    item = check.items[0]
+    assert (item.status, item.application, item.mr_iid, item.image_digest) == (
+        "assessed", "viseca-prod", 412, IMAGE_DIGEST), item.reason
+    codes = {factor["code"] for factor in item.risk["factors"]}
+    assert {"change_large", "change_touches_runtime_config"} <= codes
+    assert item.risk["inputs"]["change_size"] == "large" and check.level == item.risk["level"]
+    assert any("rendered manifests" in line for line in check.limitations)
+    with database() as session:
+        assert session.scalars(select(BundleApproval)).all() == []
+    assert read_bundle(database, settings, bundle.fingerprint).status == "draft"
+
+
+def test_precheck_reports_missing_evidence_as_unavailable_never_as_low_risk(database, settings, upstream):
+    from app.promotion_precheck import precheck_bundle
+    plain = draft(database, settings)
+    check = precheck_bundle(database, settings, plain.fingerprint)
+    assert [item.status for item in check.items] == ["unavailable"] and check.level == "unknown"
+    assert "no indexed image build" in check.items[0].reason
+    index_image_evidence(database)
+    referenced = create_bundle(database, settings, BundleCreateRequest(project="team/chart", job_id=42, actor="manager"))
+    unprofiled = precheck_bundle(database, settings, referenced.fingerprint).items[0]
+    assert unprofiled.status == "assessed" and unprofiled.risk["inputs"]["change_size"] is None
+    assert any("not profiled" in line for line in unprofiled.risk["unknown_inputs"])
+    outside = settings.model_copy(update={"query_applications": "another-app"})
+    with pytest.raises(BundleError):  # the bundle layer itself refuses environments outside the allowlist
+        precheck_bundle(database, outside, referenced.fingerprint)
+
+
+def test_precheck_endpoint_uses_read_auth_not_the_approval_gateway(database, settings, upstream, monkeypatch):
+    index_image_evidence(database)
+    bundle = draft(database, settings)
+    for name in ("gitlab_url", "gitlab_token", "gitlab_poll_project", "harbor_url", "harbor_username", "harbor_password",
+                 "traceability_enabled", "traceability_build_jobs", "traceability_jira_prefixes",
+                 "traceability_harbor_project", "traceability_harbor_repository", "query_enabled", "query_secret",
+                 "query_applications", "query_projects", "bundle_enabled", "bundle_gateway_secret",
+                 "teams_approvers", "bundle_config_projects", "bundle_image_repositories"):
+        monkeypatch.setattr(api_settings, name, getattr(settings, name))
+    app.state.sessions = database
+    client = TestClient(app, raise_server_exceptions=False)
+    path = f"/release-bundles/{bundle.fingerprint}/precheck"
+    assert client.get(path, headers={"X-Query-Secret": "gateway-only"}).status_code == 401
+    response = client.get(path, headers={"X-Query-Secret": "query-only"})
+    assert response.status_code == 200 and response.json()["items"][0]["status"] == "assessed"
+
+
 def test_bundle_fingerprint_approval_and_idempotency(database, settings, upstream):
     bundle = draft(database, settings)
     assert bundle.status == "draft"

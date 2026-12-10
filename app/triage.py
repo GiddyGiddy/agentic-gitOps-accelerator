@@ -134,7 +134,7 @@ def incident_for(session: Session | None, settings: Settings, application: str) 
     observed, tree, error = observe_application(settings, application)
     revision = approved_revision(session, application) if session is not None else None
     return build_incident(
-        application, observed, argocd_url=settings.argocd_url, fetch_error=error, tree=tree,
+        application, observed, argocd_url=settings.argocd_link_base, fetch_error=error, tree=tree,
         expected_revision=revision, rollback_available=revision is not None,
         environment=environment_class(application, production_applications(settings)),
         signals=observe_signals(settings, application, tree) if observed else None,

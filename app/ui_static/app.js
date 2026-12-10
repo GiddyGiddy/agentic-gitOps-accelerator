@@ -240,6 +240,17 @@ function triageSection(title, items, empty, build) {
   return box;
 }
 
+const SIGNAL_LABELS = {
+  image_not_found: "Image not found", image_pull_unauthorized: "Registry refused the image pull",
+  image_pull_backoff: "Image pull backing off", container_crash_loop: "Container crash loop",
+  container_oom_killed: "Container killed for memory", probe_failed: "Probe failing",
+  scheduling_failed: "Pod cannot be scheduled", volume_mount_failed: "Volume mount failed",
+  container_config_missing: "Referenced ConfigMap or Secret missing", quota_exceeded: "Namespace quota exceeded",
+  log_connection_refused: "Logs: connection refused", log_permission_denied: "Logs: permission denied",
+  log_dns_failure: "Logs: name resolution failed", log_out_of_memory: "Logs: out of memory",
+  log_exception: "Logs: exception or panic",
+};
+
 const TRIAGE_STATES = {
   healthy: "Healthy", out_of_sync: "Out of sync", degraded: "Degraded",
   progressing: "Progressing", missing: "Resources missing", unknown: "Unknown",
@@ -259,6 +270,12 @@ function renderTriage(card, answer) {
     line.append(element("span", item.status, `triage-chip triage-chip-${item.status}`), element("span", ` ${item.kind.replaceAll("_", " ")}: ${item.detail}`));
     if (item.observed_at) line.append(element("span", ` (${item.observed_at})`, "trace-time"));
   }));
+  if (Array.isArray(incident.signals) && incident.signals.length) {
+    card.append(triageSection("Signals from Kubernetes (symptoms, not proof)", incident.signals, "", (line, item) => {
+      const label = SIGNAL_LABELS[item.code] || item.code.replaceAll("_", " ");
+      line.append(element("strong", label), element("span", ` — ${item.object}, ${item.count} ${item.source === "logs" ? "matching log line(s)" : "event(s)"}`, "trace-time"));
+    }));
+  }
   card.append(triageSection("Confirmed causes", incident.confirmed_causes, "None confirmed. Argo CD alone rarely proves a cause.", (line, item) => {
     line.append(element("strong", item.summary), element("span", ` — ${item.basis}`, "trace-time"));
   }));
@@ -407,6 +424,49 @@ function setBundle(bundle) {
   $("#bundle-id").value = bundle.fingerprint;
   display($("#bundle-result"), bundle);
   $("#bundle-approve").disabled = !state.session.can_approve || bundle.status !== "draft";
+  loadPrecheck(bundle.fingerprint);
+}
+
+// Advisory only: shown beside the approval control, never blocks it and never fails the page.
+async function loadPrecheck(fingerprint) {
+  const box = $("#bundle-precheck");
+  box.replaceChildren(element("p", "Assessing the change this bundle carries…", "trace-time"));
+  box.classList.remove("hidden");
+  try {
+    const check = await api(`/bundles/${encodeURIComponent(fingerprint)}/precheck`);
+    if (!state.bundle || state.bundle.fingerprint !== fingerprint) return;
+    renderPrecheck(box, check);
+  } catch (error) {
+    box.replaceChildren(element("p", `The pre-promotion check is unavailable: ${error.message}`, "trace-time"));
+  }
+}
+
+function renderPrecheck(box, check) {
+  const level = ["low", "medium", "high", "unknown"].includes(check.level) ? check.level : "unknown";
+  const head = element("div", null, "trace-overall-title");
+  head.append(element("strong", "Pre-promotion check"), element("span", level, `risk-badge risk-${level}`),
+    element("span", `approval ${check.approval}`, "trace-time"));
+  const wrapper = element("div", null, "risk-box");
+  wrapper.append(head);
+  for (const item of check.items) {
+    const line = element("div", null, "precheck-item");
+    const where = `${item.application}${item.mr_iid ? ` · MR !${item.mr_iid}` : ""}${item.image_digest ? ` · ${item.image_digest.slice(0, 19)}…` : ""}`;
+    line.append(element("strong", where));
+    if (item.status !== "assessed") {
+      line.append(element("p", `Not assessed: ${item.reason}`, "trace-time"));
+    } else {
+      const risk = item.risk;
+      const lines = [...risk.factors.map((factor) => `${factor.summary} (+${factor.points})`), ...risk.unknown_inputs];
+      const itemLevel = ["low", "medium", "high", "unknown"].includes(risk.level) ? risk.level : "unknown";
+      line.append(element("span", itemLevel, `risk-badge risk-${itemLevel}`));
+      const list = element("ul", null, "triage-list");
+      lines.forEach((text) => list.append(element("li", text)));
+      line.append(list);
+    }
+    wrapper.append(line);
+  }
+  wrapper.append(element("p", check.limitations.join(" "), "trace-time"));
+  box.replaceChildren(wrapper);
 }
 
 function setRollback(plan, preview) {

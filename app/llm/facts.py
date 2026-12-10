@@ -11,7 +11,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.agents.diff_profile import AREAS
 from app.agents.signals import ALL_SIGNALS
+from app.metrics import METRIC_NAMES
 from app.agents.triage_agent import CORROBORATED, SIGNAL_CAUSES
 from app.risk import LINK_LABELS
 
@@ -29,6 +31,9 @@ CONFIRMED_CAUSES = ("revision_differs_from_approved", *(SIGNAL_CAUSES[code][0] f
 ENVIRONMENTS = ("production", "other", "unclassified")
 AGES = ("fresh", "recent", "old")
 HISTORIES = ("clean", "unhealthy", "thin")
+CHANGE_SIZES = ("small", "medium", "large")
+INCIDENT_BUCKETS = ("none", "some", "repeated")
+METRIC_BUCKETS = ("normal", "elevated", "high")
 MAX_FACTS = 24
 IDENTIFIER_LIKE = re.compile(r"https?://|sha256|\b[0-9a-f]{7,}\b", re.IGNORECASE)
 # Recommendations are checks for a reviewer, never actions or process changes; the prompt asks for this
@@ -46,6 +51,9 @@ def _vocabulary(task: str) -> frozenset[str]:
         facts |= {f"link:{name}:{status}" for name in LINK_LABELS for status in STATUSES}
         facts |= {f"env:{value}" for value in ENVIRONMENTS} | {f"age:{value}" for value in AGES}
         facts |= {f"history:{value}" for value in HISTORIES}
+        facts |= {f"change:{value}" for value in CHANGE_SIZES} | {f"area:{value}" for value in AREAS}
+        facts |= {f"incidents:{value}" for value in INCIDENT_BUCKETS}
+        facts |= {f"metric:{name}:{value}" for name in METRIC_NAMES for value in METRIC_BUCKETS}
         return frozenset(facts)
     facts = {f"state:{state}" for state in STATES} | {f"risk:{level}" for level in LEVELS}
     facts |= {f"env:{value}" for value in ENVIRONMENTS}
@@ -102,8 +110,11 @@ def facts_from_trace(result: dict) -> FactsInput | None:
         if link.get("required") and link.get("link") in LINK_LABELS:
             facts.append(f"link:{link['link']}:{link.get('status')}")
     inputs = risk.get("inputs") or {}
-    facts += [f"{prefix}:{inputs[key]}" for prefix, key in (("env", "environment"), ("age", "age"), ("history", "history"))
-              if inputs.get(key)]
+    facts += [f"{prefix}:{inputs[key]}" for prefix, key in (
+        ("env", "environment"), ("age", "age"), ("history", "history"), ("change", "change_size"),
+        ("incidents", "incidents")) if inputs.get(key)]
+    facts += [f"area:{area}" for area in inputs.get("change_areas") or []]
+    facts += [f"metric:{name}:{value}" for name, value in sorted((inputs.get("metrics") or {}).items())]
     return _typed("traceability", facts)
 
 

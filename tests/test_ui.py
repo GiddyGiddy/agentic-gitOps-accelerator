@@ -232,6 +232,9 @@ def test_console_form_exposes_every_selector_and_renders_the_chain_without_unsaf
     cleared = set(re.findall(r'"(\w+)"', one_shot))
     assert {"digest", "commit_sha", "mr_iid", "image_tag", "image_repository", "through"} == cleared <= names
     assert "form.elements.intent.checked = false" in script
+    from app.agents.signals import ALL_SIGNALS
+    labelled = re.search(r"const SIGNAL_LABELS = \{(.*?)\};", script, re.DOTALL).group(1)
+    assert all(f"{code}:" in labelled for code in ALL_SIGNALS), "every signal code needs a console label"
     for status in ("verified", "claimed", "unknown", "conflicting"):
         assert f"status-{status}" in css
     assert not any(token in script for token in ("innerHTML", "insertAdjacentHTML", "eval(", "document.write"))

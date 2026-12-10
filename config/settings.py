@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     advisory_mode: Literal["off", "shadow", "visible"] = "off"
     risk_production_applications: str = ""
     argocd_url: str = ""
+    argocd_public_url: str = ""
+    metrics_url: str = ""
+    metrics_token: str = Field(default="", repr=False)
+    metrics_ca_cert_file: str = ""
+    metrics_app_label: str = "app"
     argocd_token: str = Field(default="", repr=False)
     argocd_ca_cert_file: str = ""
     argocd_webhook_secret: str = ""
@@ -98,6 +103,16 @@ class Settings(BaseSettings):
         if value != 0 and value < 30:
             raise ValueError("GITOPS_TRIAGE_POLL_SECONDS must be 0 (off) or at least 30")
         return value
+
+    @property
+    def argocd_link_base(self) -> str:
+        """Browser-reachable Argo CD address for evidence links; empty means no link is offered.
+
+        GITOPS_ARGOCD_URL is the in-cluster address the control plane reads from and is not reachable
+        from an operator's browser, so it is never used for links.
+        """
+        value = self.argocd_public_url.strip().rstrip("/")
+        return value if value.startswith("https://") else ""
 
     @property
     def approvers(self) -> set[str]:

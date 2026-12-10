@@ -276,6 +276,13 @@ def console_bundle(fingerprint: str, request: Request):
     return get_release_bundle(fingerprint, request, settings.query_secret)
 
 
+@router.get("/console/api/bundles/{fingerprint}/precheck")
+def console_precheck(fingerprint: str, request: Request):
+    _current(request)
+    from app.main import release_bundle_precheck
+    return release_bundle_precheck(fingerprint, request, settings.query_secret)
+
+
 @router.get("/console/api/bundles/{fingerprint}/drift/{application}")
 def console_drift(fingerprint: str, application: str, request: Request):
     _current(request)

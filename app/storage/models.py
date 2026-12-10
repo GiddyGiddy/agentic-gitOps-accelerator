@@ -143,6 +143,7 @@ class TraceMergeRequest(Base):
     merged_at: Mapped[str] = mapped_column(String(64))
     approval_status: Mapped[str] = mapped_column(String(32))
     approvers: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    change_profile: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

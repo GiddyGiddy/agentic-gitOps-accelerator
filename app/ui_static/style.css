@@ -172,6 +172,7 @@ nav{display:flex;overflow:auto}
 .risk-high{background:#fde8e8;color:#a02424}
 .risk-unknown{background:#eef1f5;color:#54687d}
 .interpretation{font-size:11px;color:#54687d;margin:0 0 6px}
+.precheck-item{border-top:1px solid #e3e8ef;padding:8px 0;overflow-wrap:anywhere}
 .assumption{color:#8a5700}
 .alternatives{margin:0 0 8px;font-size:11px}
 .alternative{margin:2px 4px 2px 0;padding:3px 9px;border:1px solid #cfd8e3;border-radius:12px;background:#fff;color:#2f4b66;font-size:11px;cursor:pointer}

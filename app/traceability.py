@@ -5,15 +5,17 @@ from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agents.diff_profile import incomplete_profile, profile_changes
 from app.llm.providers import validate_url
 from app.storage.db import create_database
 from app.storage.inbox import enqueue
 from app.storage.models import TraceBuild, TraceFix, TraceImage, TraceMergeRequest, TraceMrTicket
-from app.tools.gitlab_client import GitLabClient
+from app.tools.gitlab_client import GitLabClient, IncompleteDiffError
 from app.tools.harbor_client import HarborClient
 from config.settings import Settings, get_settings
 
@@ -205,6 +207,13 @@ def index_merge_request(
             for jira_id in jira_references(message, prefixes):
                 references.add((jira_id, f"commit:{commit_sha}"))
         approvals = gitlab.merge_request_approvals(project_id, iid)
+        try:
+            profile: dict | None = profile_changes(gitlab.changes(project_id, iid))
+        except IncompleteDiffError:
+            profile = incomplete_profile()
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            # The size is only advisory input; a failed read leaves it unknown and never blocks indexing.
+            profile = None
     finally:
         gitlab.close()
 
@@ -242,9 +251,12 @@ def index_merge_request(
         if record.approval_status == "unknown" and approval_status != "unknown":
             record.approval_status = approval_status
             record.approvers = approvers
+        if record.change_profile is None and profile is not None:
+            record.change_profile = profile
     else:
         record = TraceMergeRequest(source=source, project_id=project_id, event_id=event_id,
-                                   approval_status=approval_status, approvers=approvers, **values)
+                                   approval_status=approval_status, approvers=approvers,
+                                   change_profile=profile, **values)
         session.add(record)
         session.flush()
     existing = set(session.execute(select(TraceMrTicket.jira_id, TraceMrTicket.location).where(
