@@ -25,12 +25,21 @@ def recent_degraded_count(session: Session, application: str, now: datetime | No
     if not rows:
         return None
     cutoff = (now or datetime.now(timezone.utc)) - INCIDENT_WINDOW
-    count = 0
-    for row in rows:
+    # The poller audits every change of an incident, so one degraded episode can leave several records
+    # (new signals, new causes). Count episodes: a degraded record whose predecessor was not degraded.
+    states: list[str | None] = []
+    for row in reversed(rows):
         created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)
-        if created < cutoff:
-            break
         incident = row.details.get("incident") if isinstance(row.details, dict) else None
-        if isinstance(incident, dict) and incident.get("state") == "degraded":
+        state = incident.get("state") if isinstance(incident, dict) else None
+        states.append(state if created >= cutoff else "<outside window>")
+    count = 0
+    previous: str | None = None
+    for state in states:
+        if state == "<outside window>":
+            previous = None
+            continue
+        if state == "degraded" and previous != "degraded":
             count += 1
+        previous = state
     return count

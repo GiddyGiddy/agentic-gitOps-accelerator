@@ -63,11 +63,21 @@ def test_recent_degraded_incidents_are_counted_within_the_window_only(factory):
         triage_event(session, "helix", "degraded", timedelta(days=10))
         triage_event(session, "helix", "healthy", timedelta(days=3))
         triage_event(session, "helix", "degraded", timedelta(days=2))
+        triage_event(session, "helix", "healthy", timedelta(days=1))
         triage_event(session, "helix", "degraded", timedelta(hours=1))
         triage_event(session, "other", "degraded")
     with factory() as session:
         assert recent_degraded_count(session, "helix") == 2
         assert recent_degraded_count(session, "other") == 1
+
+
+def test_one_degraded_episode_with_several_records_counts_once(factory):
+    with factory.begin() as session:
+        for hours, state in ((9, "healthy"), (8, "degraded"), (7, "degraded"), (6, "degraded"),
+                             (5, "healthy"), (4, "degraded"), (3, "degraded")):
+            triage_event(session, "helix", state, timedelta(hours=hours))
+    with factory() as session:
+        assert recent_degraded_count(session, "helix") == 2
 
 
 def test_no_triage_records_at_all_is_unknown_not_zero(factory):
