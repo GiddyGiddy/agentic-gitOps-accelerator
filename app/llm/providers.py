@@ -29,6 +29,8 @@ FACTS_PROMPT = (
     "history:clean|unhealthy|thin describes the last three recorded deployments of that environment "
     "(thin means fewer than three are recorded, not that changes are rare); state:<state> is the observed "
     "health of an application; possible:<code> is an unconfirmed hypothesis and confirmed:<code> a proven cause; "
+    "signal:<code> is a category of Kubernetes warning event or log pattern seen on an unhealthy pod (a "
+    "symptom that points somewhere, not proof of the root cause; log_* codes are counts of classified patterns); "
     "unknown:missing_evidence and unknown:stale_evidence mean evidence was absent or out of date. "
     "Write brief commentary for a human reviewer. Do not restate facts without adding meaning: say what the "
     "facts imply and what to check next, and when everything is verified and risk is low say so plainly and "

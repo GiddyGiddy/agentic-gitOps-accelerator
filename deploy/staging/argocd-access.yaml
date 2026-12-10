@@ -21,6 +21,11 @@ data:
   policy.default: role:agent-default
   policy.csv: |
     p, role:gitops-agent-readonly, applications, get, agentic-gitops-accelerator/*, allow
+    # Optional, only for GITOPS_TRIAGE_COLLECT_LOGS=true. Argo CD enforces this permission only when
+    # server.rbac.log.enforce.enable is set (staging does not enforce it: the reader could read logs).
+    # Container logs can contain secrets, so enable log collection deliberately; the control plane keeps
+    # only classified pattern counts, never the log lines.
+    # p, role:gitops-agent-readonly, logs, get, agentic-gitops-accelerator/*, allow
     g, gitops-agent, role:gitops-agent-readonly
 ---
 apiVersion: argoproj.io/v1alpha1

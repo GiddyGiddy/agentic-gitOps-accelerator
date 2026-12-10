@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     traceability_runtime_images: bool = False
     triage_enabled: bool = False
     triage_poll_seconds: float = 0.0
+    triage_collect_events: bool = True
+    triage_collect_logs: bool = False
+    triage_log_tail_lines: int = Field(default=50, ge=1, le=200)
     advisory_mode: Literal["off", "shadow", "visible"] = "off"
     risk_production_applications: str = ""
     argocd_url: str = ""
@@ -70,7 +73,7 @@ class Settings(BaseSettings):
     mcp_allow_insecure_loopback: bool = False
     mcp_allowed_hosts: str = "127.0.0.1:*,localhost:*"
     mcp_allowed_origins: str = ""
-    llm_enabled: bool = False
+    llm_enabled: bool = True
     llm_provider: Literal["azure_openai", "self_hosted"] = "azure_openai"
     llm_model: str = ""
     llm_azure_endpoint: str = ""
