@@ -13,9 +13,11 @@ from urllib.parse import quote, urlsplit
 
 from typing_extensions import NotRequired, TypedDict
 
+from app.agents.signals import Signal
 from app.risk import RiskAssessment, assess_incident_risk
 
 STALE_AFTER = timedelta(minutes=30)
+MAX_PODS = 3
 MAX_TEXT = 240
 
 State = Literal["healthy", "out_of_sync", "degraded", "progressing", "missing", "unknown"]
@@ -28,6 +30,40 @@ LIMITATIONS = (
 )
 
 PULL_FAILURES = ("imagepullbackoff", "errimagepull", "invalidimagename", "errimageneverpull")
+
+# What each event signal suggests. A cause stays possible until a second, independent source agrees.
+SIGNAL_CAUSES: dict[str, tuple[str, str, tuple[str, str]]] = {
+    "image_not_found": ("image_not_found_reported", "Kubernetes reported that the image was not found",
+                        ("inspect_image_reference", "Inspect the workload's image reference and the pull credentials")),
+    "image_pull_unauthorized": ("image_pull_unauthorized_reported", "Kubernetes reported that the registry refused the pull",
+                                ("inspect_image_reference", "Inspect the workload's image reference and the pull credentials")),
+    "image_pull_backoff": ("image_pull_failure", "The image may be unresolvable, unauthorized or misnamed",
+                           ("inspect_image_reference", "Inspect the workload's image reference and the pull credentials")),
+    "container_crash_loop": ("container_crash_loop", "A container keeps crashing and being restarted",
+                             ("review_container_evidence", "Review the container's termination reason and its recent logs")),
+    "container_oom_killed": ("container_oom_killed", "A container was killed for exceeding its memory limit",
+                             ("check_resource_limits", "Compare the container's memory limit with its observed use")),
+    "probe_failed": ("probe_failing", "A readiness or liveness probe is failing",
+                     ("inspect_probe_configuration", "Inspect the probe path, port and timing against the container")),
+    "scheduling_failed": ("pod_unschedulable", "A pod cannot be scheduled onto a node",
+                          ("check_cluster_capacity", "Check node capacity, taints and the pod's resource requests")),
+    "volume_mount_failed": ("volume_mount_failed", "A volume could not be attached or mounted",
+                            ("inspect_volume_references", "Inspect the volume and claim references and their availability")),
+    "container_config_missing": ("container_config_missing", "A referenced ConfigMap or Secret key is missing",
+                                 ("inspect_config_references", "Inspect the ConfigMap and Secret references the container uses")),
+    "quota_exceeded": ("quota_exceeded", "The namespace resource quota was exceeded",
+                       ("check_namespace_quota", "Check the namespace quota against the requested resources")),
+}
+# Signals the resource tree can corroborate, which allows a confirmed cause.
+CORROBORATED = {"image_not_found": PULL_FAILURES, "image_pull_unauthorized": PULL_FAILURES,
+                "container_oom_killed": ("oomkilled",)}
+EVENTS_EXPIRE = ("Kubernetes keeps events for about an hour, so the absence of warning events does not prove "
+                 "that nothing happened")
+EVENT_SIGNALS_ORDER = tuple(SIGNAL_CAUSES)
+
+
+def source_kind(source: str) -> str:
+    return "kubernetes_events" if source == "events" else "container_logs"
 
 
 class Evidence(TypedDict):
@@ -64,6 +100,7 @@ class Incident(TypedDict):
     unknowns: list[str]
     limitations: list[str]
     risk: NotRequired[RiskAssessment]
+    signals: NotRequired[list[Signal]]
 
 
 def _text(value: object) -> str:
@@ -115,7 +152,7 @@ def build_incident(
     name: str, application: dict | None, *, argocd_url: str = "", now: datetime | None = None,
     fetch_error: FetchError | None = None, expected_revision: str | None = None,
     rollback_available: bool = False, stale_after: timedelta = STALE_AFTER, tree: dict | None = None,
-    environment: str = "unclassified",
+    environment: str = "unclassified", signals: dict | None = None,
 ) -> Incident:
     """Build the incident for one application.
 
@@ -136,7 +173,8 @@ def build_incident(
             actions.append({"code": code, "summary": summary})
 
     def possible_cause(code: str, summary: str, basis: str) -> None:
-        possible.append({"code": code, "summary": summary, "basis": _text(basis)})
+        if all(item["code"] != code for item in possible):
+            possible.append({"code": code, "summary": summary, "basis": _text(basis)})
 
     status = application.get("status") if isinstance(application, dict) else None
     if not isinstance(application, dict) or not application or not isinstance(status, dict) or not status:
@@ -225,6 +263,54 @@ def build_incident(
                            f"{len(tag_only)} of {len(images)} image reference(s) carry no digest")
             action("inspect_image_reference", "Inspect the workload's image reference and the pull credentials")
 
+    signal_list: list = []
+    if signals:
+        tree_text = " ".join(_text(item["health"].get("message")).lower() for item in unhealthy)
+        for source, label in (("events", "Kubernetes events"), ("logs", "container logs")):
+            report = signals.get(source)
+            if not isinstance(report, dict):
+                continue
+            if report.get("status") == "missing":
+                reason = _text(report.get("reason")) or f"The {label} could not be collected"
+                unknowns.append(reason)
+                evidence.append({"kind": source_kind(source), "status": "missing", "observed_at": None,
+                                 "detail": reason, "links": links[:1]})
+                continue
+            latest = _parse_time(report.get("latest"))
+            stale = latest is not None and now - latest > stale_after
+            found = report.get("signals") if isinstance(report.get("signals"), list) else []
+            evidence.append({
+                "kind": source_kind(source), "status": "stale" if stale else "observed",
+                "observed_at": latest.isoformat() if latest else None,
+                "detail": f"{len(found)} signal(s) from {label} of {signals.get('pods', 0)} unhealthy pod(s)"
+                          + (f" ({', '.join(sorted({item['code'] for item in found}))})" if found else ""),
+                "links": links[:1],
+            })
+            if source == "events":
+                unknowns.append(EVENTS_EXPIRE if not found else "Kubernetes keeps events for only about an hour")
+                if stale:
+                    unknowns.append(f"The newest Kubernetes event is older than {int(stale_after.total_seconds() // 60)} minutes")
+            signal_list.extend(found)
+        codes = {item["code"] for item in signal_list}
+        for code in EVENT_SIGNALS_ORDER:
+            if code not in codes:
+                continue
+            cause, summary, (action_code, action_summary) = SIGNAL_CAUSES[code]
+            tokens = CORROBORATED.get(code)
+            if tokens and any(token in tree_text for token in tokens):
+                confirmed.append({
+                    "code": cause, "summary": summary,
+                    "basis": "Kubernetes events and the Argo CD resource tree agree; the registry itself was not checked",
+                })
+            else:
+                possible_cause(cause, summary, "Kubernetes warning events on an unhealthy pod")
+            action(action_code, action_summary)
+        log_codes = sorted(code for code in codes if code.startswith("log_"))
+        if log_codes:
+            possible_cause("container_log_errors", "Recent container logs contain error patterns",
+                           f"Classified log patterns: {', '.join(log_codes)}")
+            action("review_container_evidence", "Review the container's termination reason and its recent logs")
+
     for condition in status.get("conditions", []) if isinstance(status.get("conditions"), list) else []:
         if isinstance(condition, dict) and _text(condition.get("type")).endswith("Error"):
             kind = _text(condition.get("type"))
@@ -271,11 +357,21 @@ def build_incident(
     if rollback_available and (confirmed or health in ("Degraded", "Missing") or degraded_resources):
         action("review_draft_rollback", "Review a draft rollback to the last approved bundle (it is never applied automatically)")
 
+    limitations = list(LIMITATIONS)
+    collected = [label for source, label in (("events", "Kubernetes events"), ("logs", "container logs"))
+                 if isinstance(signals, dict) and isinstance(signals.get(source), dict)
+                 and signals[source].get("status") != "missing"]
+    if collected:
+        limitations[1] = (
+            f"{' and '.join(collected).capitalize()} were read for up to {MAX_PODS} unhealthy pods and reduced to "
+            "fixed signal codes; registry state was not checked, so an image pull failure is Kubernetes' own report."
+        )
     incident: Incident = {
         "application": name, "state": "degraded" if degraded_resources else _state(sync, health), "observed_at": observed.isoformat() if observed else None,
         "sync_status": sync, "health_status": health, "revision": revision, "target_revision": target,
         "evidence": evidence, "possible_causes": possible, "confirmed_causes": confirmed,
-        "recommended_actions": actions, "unknowns": unknowns, "limitations": list(LIMITATIONS),
+        "recommended_actions": actions, "unknowns": unknowns, "limitations": limitations,
+        "signals": signal_list,
     }
     incident["risk"] = assess_incident_risk(incident, environment=environment)
     return incident

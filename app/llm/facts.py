@@ -11,16 +11,21 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.agents.signals import ALL_SIGNALS
+from app.agents.triage_agent import CORROBORATED, SIGNAL_CAUSES
 from app.risk import LINK_LABELS
 
 STATUSES = ("verified", "claimed", "unknown", "conflicting")
 LEVELS = ("low", "medium", "high", "unknown")
 STATES = ("healthy", "out_of_sync", "degraded", "progressing", "missing", "unknown")
+# Derived from the incident builder's own tables so a new cause can never fall outside the vocabulary
+# (a fact outside it would silently disable commentary for that incident).
 POSSIBLE_CAUSES = (
     "image_pull_failure", "image_referenced_by_tag", "argocd_reported_error", "sync_operation_failed",
-    "resources_absent", "live_state_differs",
+    "resources_absent", "live_state_differs", "container_log_errors",
+    *(cause for cause, _, _ in SIGNAL_CAUSES.values()),
 )
-CONFIRMED_CAUSES = ("revision_differs_from_approved",)
+CONFIRMED_CAUSES = ("revision_differs_from_approved", *(SIGNAL_CAUSES[code][0] for code in CORROBORATED))
 ENVIRONMENTS = ("production", "other", "unclassified")
 AGES = ("fresh", "recent", "old")
 HISTORIES = ("clean", "unhealthy", "thin")
@@ -45,7 +50,7 @@ def _vocabulary(task: str) -> frozenset[str]:
     facts = {f"state:{state}" for state in STATES} | {f"risk:{level}" for level in LEVELS}
     facts |= {f"env:{value}" for value in ENVIRONMENTS}
     facts |= {f"possible:{code}" for code in POSSIBLE_CAUSES} | {f"confirmed:{code}" for code in CONFIRMED_CAUSES}
-    facts |= {"unknown:missing_evidence", "unknown:stale_evidence"}
+    facts |= {"unknown:missing_evidence", "unknown:stale_evidence"} | {f"signal:{code}" for code in ALL_SIGNALS}
     return frozenset(facts)
 
 
@@ -109,6 +114,7 @@ def facts_from_incident(incident: dict) -> FactsInput | None:
         facts.append(f"env:{risk['inputs']['environment']}")
     facts += [f"possible:{cause.get('code')}" for cause in incident.get("possible_causes", [])]
     facts += [f"confirmed:{cause.get('code')}" for cause in incident.get("confirmed_causes", [])]
+    facts += [f"signal:{code}" for code in sorted({item.get("code") for item in incident.get("signals", [])})]
     statuses = {item.get("status") for item in incident.get("evidence", [])}
     facts += [f"unknown:{status}_evidence" for status in ("missing", "stale") if status in statuses]
     return _typed("triage", facts)

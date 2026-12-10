@@ -61,6 +61,7 @@ env:
   GITOPS_WRITE_ENABLED: "false"
   GITOPS_CONFIG_DIR: "/app/config"
   GITOPS_LLM_ENABLED: "true"
+  GITOPS_ADVISORY_MODE: "visible"
   GITOPS_LLM_PROVIDER: "azure_openai"
   GITOPS_LLM_AZURE_ENDPOINT: "https://gideon-3037-resource.openai.azure.com"
   GITOPS_LLM_MODEL: "gpt-4.1-mini-timesheet"
